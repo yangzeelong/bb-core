@@ -1,11 +1,12 @@
 #pragma once
 
 // StringUtils.hpp — case/trim helpers, prefix/suffix checks, split/join,
-// replaceAll, parseBool/parseFloat, IntegerParser<T>.
+// replaceAll, parseBool/parseFloat, formatByteSize, IntegerParser<T>.
 
 #include <cctype>
 #include <cerrno>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <iomanip>
 #include <limits>
@@ -174,6 +175,32 @@ inline std::string floatToText(T value) {
     std::ostringstream out;
     out.imbue(std::locale::classic());
     out << std::setprecision(std::numeric_limits<T>::max_digits10) << value;
+    return out.str();
+}
+
+// Formats a byte count with an automatically chosen unit: binary (1024) gives
+// B/KiB/MiB/GiB/TiB/PiB, decimal (1000) gives B/KB/MB/GB/TB/PB. Values below
+// the first unit stay integral ("512 B"); larger ones keep one decimal
+// ("1.5 KiB"). Formatting uses the classic locale so the decimal separator is
+// always '.'.
+inline std::string formatByteSize(std::uint64_t bytes, bool binary = true) {
+    static const char* const kBinaryUnits[] = {"B", "KiB", "MiB", "GiB", "TiB", "PiB"};
+    static const char* const kDecimalUnits[] = {"B", "KB", "MB", "GB", "TB", "PB"};
+    const char* const* units = binary ? kBinaryUnits : kDecimalUnits;
+    const std::uint64_t base = binary ? 1024u : 1000u;
+    if (bytes < base) {
+        return std::to_string(bytes) + " B";
+    }
+    double value = static_cast<double>(bytes);
+    const std::size_t unitCount = sizeof(kBinaryUnits) / sizeof(kBinaryUnits[0]);
+    std::size_t unit = 0;
+    while (value >= static_cast<double>(base) && unit + 1 < unitCount) {
+        value /= static_cast<double>(base);
+        ++unit;
+    }
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << std::fixed << std::setprecision(1) << value << ' ' << units[unit];
     return out.str();
 }
 

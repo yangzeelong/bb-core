@@ -1,4 +1,5 @@
 #include <bbcore/stdx/SharedStr.hpp>
+#include <bbcore/stdx/StringView.hpp>
 
 #include <gtest/gtest.h>
 
@@ -65,4 +66,25 @@ TEST(SharedStrTest, OwnedMovesText) {
     bbcore::SharedStr text = bbcore::SharedStr::Owned(std::move(source));
 
     EXPECT_EQ("owned", text.toString());
+}
+
+TEST(SharedStrTest, HashMatchesStringViewHash) {
+    const std::string text = "shared-hash";
+    bbcore::SharedStr shared = bbcore::SharedStr::Copy(text);
+    bbcore::StringView view(text);
+
+    EXPECT_EQ(bbcore::StringViewHash()(view), bbcore::SharedStrHash()(shared));
+
+    bbcore::SharedStr slice = bbcore::SharedStr::From("xxshared-hashyy").slice(2, text.size());
+    EXPECT_EQ(bbcore::StringViewHash()(view), bbcore::SharedStrHash()(slice));
+
+    EXPECT_EQ(bbcore::StringViewHash()(bbcore::StringView()),
+              bbcore::SharedStrHash()(bbcore::SharedStr()));
+}
+
+TEST(SharedStrTest, HashDiffersForDifferentContent) {
+    bbcore::SharedStr first = bbcore::SharedStr::From("alpha");
+    bbcore::SharedStr second = bbcore::SharedStr::From("beta");
+
+    EXPECT_NE(bbcore::SharedStrHash()(first), bbcore::SharedStrHash()(second));
 }

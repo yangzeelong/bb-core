@@ -31,7 +31,8 @@ flat (`bbcore::`) and every header is included individually.
     `std::any`: typed lookup, deep copy on copy.
 *   **Rust-style optional** — `Optional<T>` uses manual placement construction with
     exception-safe `reset()`/assignment (global namespace on purpose, to match the
-    interface it was originally extracted from).
+    interface it was originally extracted from), plus `map` / `andThen` / `filter` /
+    `take` / `replace` and value comparison.
 *   **Non-owning pointer view** — `ViewPtr<T>` is a zero-cost wrapper explicitly
     modelling "I don't own it", with `std::hash` support for unordered containers.
 *   **Non-owning string view** — `bbcore::StringView` is a C++14 stand-in for
@@ -39,8 +40,9 @@ flat (`bbcore::`) and every header is included individually.
     substring, compare, find/rfind and prefix/suffix checks. It never allocates,
     keeps embedded NUL bytes, and provides `std::hash` plus an `_sv` literal.
 *   **Rust-style result** — `bbcore::Result<T, E>` with a `Result<void, E>`
-    specialization, `map` / `mapErr` / `andThen` / `unwrapOr`, plus a `Unit` type
-    for empty payloads. C++14, no exceptions required.
+    specialization, `map` / `mapErr` / `andThen` / `unwrapOr`, plus `ok` / `err` /
+    `expect` / `expectErr` / `unwrapOrElse` / `isOkAnd` / `isErrAnd` / `mapOr` /
+    `orElse`, and a `Unit` type for empty payloads. C++14, no exceptions required.
 *   **Rust-style Cow** — `bbcore::Cow<T>` is either borrowed or owned; reads
     are free and the first `toMut()` deep-copies, the same contract as
     `std::borrow::Cow`.
@@ -55,7 +57,8 @@ flat (`bbcore::`) and every header is included individually.
 *   **Non-zero integers** — `NonZero<T>` encodes the "never zero" invariant;
     `TryNew` returns an empty `Optional` instead of asserting.
 *   **Shared strings** — `SharedStr` is `Arc<str>`: immutable, cheap to clone and
-    slice, with content comparison and `SharedStrHash` for unordered containers.
+    slice, with content comparison and `SharedStrHash` (FNV-1a 64, identical to
+    `StringViewHash` for the same content) for unordered containers.
 *   **Scope guard** — `ScopedGuard` / `OnScopeExit` runs a callable on scope exit
     unless dismissed, for rollback and cleanup paths that must not be forgotten.
 *   **Contiguous slice view** — `bbcore::Span<T>` is a C++14 dynamic-extent stand-in
@@ -73,9 +76,15 @@ flat (`bbcore::`) and every header is included individually.
     value (`isLeft` / `isRight`, `leftValue` / `rightValue`, `match` for
     handlers, copy/move/exception-safe; wrong-side access throws
     `BadEitherAccess`).
-*   **Bit-level helpers** — `rotl`, `rotr`, `popcount` and `byteSwap` for
-    unsigned integers up to 64 bits, with shift counts taken modulo the width
-    and no signed overflow.
+*   **Bit-level helpers** — `rotl`, `rotr`, `popcount`, `byteSwap`, `countlZero`,
+    `countrZero`, `hasSingleBit`, `bitCeil` and `bitFloor` for unsigned integers
+    up to 64 bits, with shift counts taken modulo the width and no signed overflow.
+*   **Type traits & utilities** — `TypeTraits.hpp` (`void_t`, `conjunction`,
+    `disjunction`, `negation`, `isDetected`, `toUnderlying`) and `Utility.hpp`
+    (`clamp`, overflow-safe `midpoint`, `asConst`, `size` / `data`, `bitCast`,
+    `Unreachable`, `Likely` / `Unlikely`, `assumeAligned`).
+*   **Numeric helpers** — `Numeric.hpp` provides `gcd` / `lcm`, `checkedCast`
+    (returns `Result`), compile-time-checked `narrowCast` and `saturatingCast`.
 *   **Weak view** — `Weak<T>` wraps `std::weak_ptr<T>` (construct from or assign
     a `std::shared_ptr<T>`, `lock()`, `expired()`, `useCount()`, `reset()`).
 
@@ -94,6 +103,9 @@ flat (`bbcore::`) and every header is included individually.
     `monotonicNanos` / `monotonicMillis`, `Stopwatch`, ISO-8601 formatting).
 *   **String builder** — `StringBuilder` chains appends of strings, chars and
     arithmetic values without pulling in `std::format`.
+*   **Byte sizes & versions** — `formatByteSize(bytes, binary)` renders
+    `1536 → "1.5 KiB"` (or `"1.5 KB"` in decimal mode); `Version` parses and
+    compares semver 2.0.0 (`1.2.3-rc.1 < 1.10.0`, build metadata ignored).
 
 ### `collections/` — general-purpose containers
 
@@ -218,6 +230,9 @@ flat (`bbcore::`) and every header is included individually.
 *   **UTF-8** — `isValidUtf8`, `decodeUtf8` / `nextCodepoint` (strict: rejects
     overlongs, surrogates and values above U+10FFFF), `encodeUtf8` and
     `appendUtf8`.
+*   **UUID** — `Uuid` generates RFC 4122 v4 identifiers from `std::random_device`
+    (no platform headers), parses the 36-character text form case-insensitively,
+    formats back to lowercase, and provides `UuidHash` for unordered containers.
 
 ### `fs/` — cross-platform paths and file operations
 
@@ -233,6 +248,13 @@ flat (`bbcore::`) and every header is included individually.
     `readText`, `writeText`, `readBytes` (into `Bytes`) and `writeBytes`. Every
     operation returns `Result<T, std::string>` (or `Result<Unit, std::string>`)
     with no exception/`error_code` overload pairs.
+*   **Atomic writes** — `writeTextAtomic` / `writeBytesAtomic` write a uniquely
+    named temporary next to the destination and replace it atomically, so a
+    reader sees either the old or the complete new content; failures remove the
+    temporary and the umask applies to the new file.
+*   **Path relations** — `Path::relativeTo(base)` (error when the roots differ or
+    the path is not under `base`), `commonPrefix(other)` and `isWithin(base)`
+    compare whole segments, so `a/bc` is not inside `a/b`.
 *   **UTF-8 on Windows, clean headers everywhere** — public paths are UTF-8
     `std::string` / `StringView`; the Windows implementation converts to UTF-16
     and calls wide CRT/Win32 APIs, without pulling `<windows.h>` or its macros
@@ -371,12 +393,12 @@ needs neither. The INI and TOML implementations need no extra library.
 
 | Path | Contents |
 | --- | --- |
-| `include/bbcore/stdx/` | Rust-inspired std extensions: `Any.hpp`, `Optional.hpp`, `Result.hpp`, `Unit.hpp`, `Cow.hpp`, `Cell.hpp`, `OnceCell.hpp`, `BitFlags.hpp`, `NonZero.hpp`, `ScopedGuard.hpp`, `SharedStr.hpp`, `StringView.hpp`, `ViewPtr.hpp`, `Span.hpp`, `FunctionRef.hpp`, `Variant.hpp`, `Either.hpp`, `Bits.hpp`, `Weak.hpp` |
-| `include/bbcore/common/` | Shared helpers: `StringUtils.hpp` (case/trim/split/join/parse helpers, `IntegerParser<T>`), `Env.hpp` (`getEnv`), `MacroExpand.hpp` (`BB_PASTE` up to 32 args), `Random.hpp`, `StringBuilder.hpp`, `Time.hpp` |
+| `include/bbcore/stdx/` | Rust-inspired std extensions: `Any.hpp`, `Optional.hpp`, `Result.hpp`, `Unit.hpp`, `Cow.hpp`, `Cell.hpp`, `OnceCell.hpp`, `BitFlags.hpp`, `NonZero.hpp`, `ScopedGuard.hpp`, `SharedStr.hpp`, `StringView.hpp`, `ViewPtr.hpp`, `Span.hpp`, `FunctionRef.hpp`, `Variant.hpp`, `Either.hpp`, `Bits.hpp`, `Weak.hpp`, `TypeTraits.hpp`, `Utility.hpp`, `Numeric.hpp` |
+| `include/bbcore/common/` | Shared helpers: `StringUtils.hpp` (case/trim/split/join/parse helpers, `formatByteSize`, `IntegerParser<T>`), `Env.hpp` (`getEnv`), `MacroExpand.hpp` (`BB_PASTE` up to 32 args), `Random.hpp`, `StringBuilder.hpp`, `Time.hpp`, `Version.hpp` |
 | `include/bbcore/collections/` | General-purpose containers: `Bytes.hpp`, `SmallVec.hpp`, `IndexMap.hpp`, `SlotMap.hpp`, `BitSet.hpp`, `HashMap.hpp`, `HashSet.hpp`, `LruCache.hpp`, `Arena.hpp` |
 | `include/bbcore/concurrency/` | Queues, threads and shared ownership: `ConcurrentQueue.hpp`, `SpscQueue.hpp`, `MpscQueue.hpp`, `AtomicSharedPtr.hpp`, `Thread.hpp`, `ThreadPool.hpp`, `Channel.hpp`, `CondVar.hpp`, `Mutex.hpp`, `RwLock.hpp`, `StopToken.hpp`, `Sync.hpp` |
 | `include/bbcore/cli/` | Command-line parsing: `CommandParser.hpp` (`CommandParser`, `CommandOption<T>`, `CommandFlag`, `CommandValue<T>`, `CommandArgs`, groups, subcommands, env/config fallback, shell completion) |
-| `include/bbcore/encoding/` | Binary codecs and hashing: `BinaryCodec.hpp` (`ByteReader`, `ByteWriter`), `Base64.hpp`, `Hex.hpp`, `Hash.hpp` (`fnv1a32`/`fnv1a64`, `crc32`, `crc32c`, `xxHash32`/`xxHash64`, `hashCombine`), `BitStream.hpp`, `Url.hpp`, `Utf8.hpp` |
+| `include/bbcore/encoding/` | Binary codecs and hashing: `BinaryCodec.hpp` (`ByteReader`, `ByteWriter`), `Base64.hpp`, `Hex.hpp`, `Hash.hpp` (`fnv1a32`/`fnv1a64`, `crc32`, `crc32c`, `xxHash32`/`xxHash64`, `hashCombine`), `BitStream.hpp`, `Url.hpp`, `Utf8.hpp`, `Uuid.hpp` |
 | `include/bbcore/fs/` | Cross-platform paths and file operations: `Path.hpp` (`Path`, glob matching), `FileSystem.hpp` (filesystem helpers, `FileMetadata`), `File.hpp`, `TempDir.hpp` |
 | `include/bbcore/config/` | Configuration parsing: `ConfigParserFactory.hpp` (public entry), `IConfig.hpp` (config interface), `ConfigRegistry.hpp` (registry + macro), `ConfigSerde.hpp` (struct registration), `ConfigTypes.hpp`, `ConfigValue.hpp`, `ConfigFile.hpp` (hot reload), `ConfigCli.hpp` (CLI fallback binding), `detail/ConfigParser.hpp` (internal facade), `detail/KeyPath.hpp`, `detail/JsonConfig.hpp`, `detail/YamlConfig.hpp`, `detail/IniConfig.hpp`, `detail/TomlConfig.hpp`, `detail/FileIo.hpp` (UTF-8 path file helpers) |
 | `include/bbcore/CompilerFeatures.hpp` | `BB_NODISCARD` feature shim shared by the headers |
@@ -397,7 +419,9 @@ Current suites: `AnyTest`, `OptionalThrowingTest`, `ResultTest`, `UnitTest`,
 `ScopedGuardTest`, `CowTest`, `OnceCellTest`, `CellTest`, `RefCellTest`,
 `LazyTest`, `BitFlagsTest`, `NonZeroTest`, `SharedStrTest`, `StringViewTest`,
 `SpanTest`, `FunctionRefTest`, `VariantTest`, `EitherTest`, `BitsTest`,
+`TypeTraitsTest`, `UtilityTest`, `NumericTest`,
 `WeakTest`, `RandomTest`, `StringBuilderTest`, `StringUtilsTest`, `TimeTest`,
+`VersionTest`,
 `BytesTest`, `BytesMutTest`, `SmallVecTest`, `IndexMapTest`, `SlotMapTest`,
 `BitSetTest`, `HashMapTest`, `HashSetTest`, `LruCacheTest`, `ArenaTest`,
 `ConcurrentQueueTest`, `SpscQueueTest`, `MpscQueueTest`, `AtomicSharedPtrTest`,
@@ -406,7 +430,7 @@ Current suites: `AnyTest`, `OptionalThrowingTest`, `ResultTest`, `UnitTest`,
 `CommandParserTest`, `CommandValueTest`, `CommandArgsTest`, `SubcommandTest`,
 `CommandGroupsTest`, `CommandFallbackTest`, `CommandCompletionTest`,
 `BinaryCodecTest`, `Base64HexTest`, `HashTest`, `BitStreamTest`, `UrlTest`,
-`Utf8Test`, `PathTest`, `FileSystemTest`, `FileTest`, `TempDirTest`,
+`Utf8Test`, `UuidTest`, `PathTest`, `FileSystemTest`, `FileTest`, `TempDirTest`,
 `ConfigParserTest`, `ConfigValueTest`, `ConfigSerdeTest`, `IniConfigTest`,
 `TomlConfigTest`, `TomlConfigWriteTest`, `ConfigFileTest`, `ConfigCliTest`.
 Test sources

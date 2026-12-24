@@ -2,10 +2,14 @@
 
 #include <cassert>
 #include <new>
+#include <sstream>
+#include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
 
 #include "bbcore/CompilerFeatures.hpp"
+#include "bbcore/stdx/Optional.hpp"
 
 namespace bbcore {
 
@@ -79,16 +83,31 @@ struct ResultMapOkNoArg<void> {
     }
 };
 
+// Renders a payload as text for `expect`/`expectErr`. Requires `operator<<` for
+// the type, but is only instantiated when those combinators are used, so
+// Results of non-streamable types keep compiling.
+template <typename T>
+struct ResultText {
+    static std::string call(const T& value) {
+        std::ostringstream stream;
+        stream << value;
+        return stream.str();
+    }
+};
+
 } // namespace detail
 
 // Rust's `Result<T, E>`: either an ok value or an error, with combinators
-// (`map`, `mapErr`, `andThen`) modelled on the Rust API. `Result<void, E>`
-// stands in for `Result<(), E>`.
+// (`map`, `mapErr`, `andThen`, `ok`, `err`, `expect`, `expectErr`,
+// `unwrapOrElse`, `isOkAnd`, `isErrAnd`, `mapOr`, `orElse`) modelled on the
+// Rust API. `Result<void, E>` stands in for `Result<(), E>`.
 //
 // The class never throws on its own, but copying/assigning may throw when `T`
 // or `E` does; assignment offers the basic guarantee only (the object is
 // destroyed before the new state is constructed), which is documented in the
-// header rather than hidden behind exception machinery.
+// header rather than hidden behind exception machinery. `expect`/`expectErr`
+// are the only members that throw deliberately: they raise
+// `std::runtime_error` with the caller's message plus the rendered payload.
 template <typename T, typename E>
 class Result {
     static_assert(!std::is_void<T>::value, "use Result<void, E> for empty payloads");
@@ -233,6 +252,73 @@ public:
         return R::Err(m_storage.error);
     }
 
+    // Rust's `ok`/`err`: expose the payload as an Optional so callers can chain
+    // Optional combinators without matching on the Result first.
+    BB_NODISCARD Optional<T> ok() const {
+        if (!m_ok) {
+            return nullOpt;
+        }
+        return Optional<T>(m_storage.value);
+    }
+
+    BB_NODISCARD Optional<E> err() const {
+        if (m_ok) {
+            return nullOpt;
+        }
+        return Optional<E>(m_storage.error);
+    }
+
+    // Unlike `unwrap`/`unwrapErr` (assert-only), these throw in release builds
+    // too. The payload is rendered through `operator<<`, which is only required
+    // when these members are instantiated.
+    BB_NODISCARD T expect(const std::string& message) const {
+        if (m_ok) {
+            return m_storage.value;
+        }
+        throw std::runtime_error(message + ": " + detail::ResultText<E>::call(m_storage.error));
+    }
+
+    BB_NODISCARD E expectErr(const std::string& message) const {
+        if (!m_ok) {
+            return m_storage.error;
+        }
+        throw std::runtime_error(message + ": " + detail::ResultText<T>::call(m_storage.value));
+    }
+
+    template <typename F>
+    BB_NODISCARD T unwrapOrElse(F&& fn) const {
+        if (m_ok) {
+            return m_storage.value;
+        }
+        return std::forward<F>(fn)(m_storage.error);
+    }
+
+    template <typename F>
+    BB_NODISCARD bool isOkAnd(F&& fn) const {
+        return m_ok && static_cast<bool>(std::forward<F>(fn)(m_storage.value));
+    }
+
+    template <typename F>
+    BB_NODISCARD bool isErrAnd(F&& fn) const {
+        return !m_ok && static_cast<bool>(std::forward<F>(fn)(m_storage.error));
+    }
+
+    template <typename F>
+    BB_NODISCARD T mapOr(T defaultValue, F&& fn) const {
+        if (m_ok) {
+            return std::forward<F>(fn)(m_storage.value);
+        }
+        return std::move(defaultValue);
+    }
+
+    template <typename F>
+    BB_NODISCARD Result orElse(F&& fn) const {
+        if (m_ok) {
+            return *this;
+        }
+        return std::forward<F>(fn)(m_storage.error);
+    }
+
 private:
     explicit Result(OkTag, const T& value) : m_ok(true) {
         new (&m_storage.value) T(value);
@@ -368,6 +454,47 @@ public:
             return std::forward<F>(f)();
         }
         return R::Err(m_storage.error);
+    }
+
+    BB_NODISCARD Optional<E> err() const {
+        if (m_ok) {
+            return nullOpt;
+        }
+        return Optional<E>(m_storage.error);
+    }
+
+    // There is no payload to render on the Ok side, so the message stands alone.
+    BB_NODISCARD E expectErr(const std::string& message) const {
+        if (!m_ok) {
+            return m_storage.error;
+        }
+        throw std::runtime_error(message + ": result is Ok");
+    }
+
+    // Symmetric to expectErr: throws with the rendered error on the Err side.
+    void expect(const std::string& message) const {
+        if (m_ok) {
+            return;
+        }
+        throw std::runtime_error(message + ": " + detail::ResultText<E>::call(m_storage.error));
+    }
+
+    template <typename F>
+    BB_NODISCARD bool isOkAnd(F&& fn) const {
+        return m_ok && static_cast<bool>(std::forward<F>(fn)());
+    }
+
+    template <typename F>
+    BB_NODISCARD bool isErrAnd(F&& fn) const {
+        return !m_ok && static_cast<bool>(std::forward<F>(fn)(m_storage.error));
+    }
+
+    template <typename F>
+    BB_NODISCARD Result orElse(F&& fn) const {
+        if (m_ok) {
+            return *this;
+        }
+        return std::forward<F>(fn)(m_storage.error);
     }
 
 private:

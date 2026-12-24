@@ -44,3 +44,71 @@ TEST(BitsTest, ByteSwapReversesBytes) {
     const std::uint32_t value = 0xDEADBEEFu;
     EXPECT_EQ(byteSwap(byteSwap(value)), value);
 }
+
+TEST(BitsTest, CountLeadingZeros) {
+    EXPECT_EQ(8u, countlZero<std::uint8_t>(0u));
+    EXPECT_EQ(7u, countlZero<std::uint8_t>(1u));
+    EXPECT_EQ(0u, countlZero<std::uint8_t>(0x80u));
+    EXPECT_EQ(0u, countlZero<std::uint8_t>(0xFFu));
+
+    EXPECT_EQ(32u, countlZero<std::uint32_t>(0u));
+    EXPECT_EQ(31u, countlZero<std::uint32_t>(1u));
+    EXPECT_EQ(0u, countlZero<std::uint32_t>(0x80000000u));
+    EXPECT_EQ(0u, countlZero<std::uint32_t>(0xFFFFFFFFu));
+
+    EXPECT_EQ(64u, countlZero<std::uint64_t>(0u));
+    EXPECT_EQ(63u, countlZero<std::uint64_t>(1u));
+    EXPECT_EQ(0u, countlZero<std::uint64_t>(0x8000000000000000ULL));
+    EXPECT_EQ(0u, countlZero<std::uint64_t>(0xFFFFFFFFFFFFFFFFULL));
+    EXPECT_EQ(32u, countlZero<std::uint64_t>(0x00000000FFFFFFFFULL));
+}
+
+TEST(BitsTest, CountTrailingZeros) {
+    EXPECT_EQ(8u, countrZero<std::uint8_t>(0u));
+    EXPECT_EQ(0u, countrZero<std::uint8_t>(1u));
+    EXPECT_EQ(7u, countrZero<std::uint8_t>(0x80u));
+    EXPECT_EQ(0u, countrZero<std::uint8_t>(0xFFu));
+
+    EXPECT_EQ(32u, countrZero<std::uint32_t>(0u));
+    EXPECT_EQ(0u, countrZero<std::uint32_t>(1u));
+    EXPECT_EQ(31u, countrZero<std::uint32_t>(0x80000000u));
+
+    EXPECT_EQ(64u, countrZero<std::uint64_t>(0u));
+    EXPECT_EQ(0u, countrZero<std::uint64_t>(1u));
+    EXPECT_EQ(63u, countrZero<std::uint64_t>(0x8000000000000000ULL));
+    EXPECT_EQ(32u, countrZero<std::uint64_t>(0xFFFFFFFF00000000ULL));
+}
+
+TEST(BitsTest, HasSingleBit) {
+    EXPECT_FALSE(hasSingleBit<std::uint32_t>(0u));
+    EXPECT_TRUE(hasSingleBit<std::uint32_t>(1u));
+    EXPECT_TRUE(hasSingleBit<std::uint32_t>(2u));
+    EXPECT_TRUE(hasSingleBit<std::uint32_t>(0x80000000u));
+    EXPECT_FALSE(hasSingleBit<std::uint32_t>(3u));
+    EXPECT_FALSE(hasSingleBit<std::uint32_t>(0xFFFFFFFFu));
+    EXPECT_TRUE(hasSingleBit<std::uint64_t>(0x8000000000000000ULL));
+}
+
+TEST(BitsTest, BitCeilRoundsUpToPowerOfTwo) {
+    EXPECT_EQ(1u, bitCeil<std::uint32_t>(0u));
+    EXPECT_EQ(1u, bitCeil<std::uint32_t>(1u));
+    EXPECT_EQ(2u, bitCeil<std::uint32_t>(2u));
+    EXPECT_EQ(4u, bitCeil<std::uint32_t>(3u));
+    EXPECT_EQ(8u, bitCeil<std::uint32_t>(5u));
+    EXPECT_EQ(8u, bitCeil<std::uint32_t>(8u));
+    EXPECT_EQ(16u, bitCeil<std::uint32_t>(9u));
+    EXPECT_EQ(0x80000000u, bitCeil<std::uint32_t>(0x7FFFFFFFu));
+    EXPECT_EQ(0u, bitCeil<std::uint32_t>(0x80000001u));  // does not fit
+    EXPECT_EQ(0u, bitCeil<std::uint32_t>(0xFFFFFFFFu));
+}
+
+TEST(BitsTest, BitFloorRoundsDownToPowerOfTwo) {
+    EXPECT_EQ(0u, bitFloor<std::uint32_t>(0u));
+    EXPECT_EQ(1u, bitFloor<std::uint32_t>(1u));
+    EXPECT_EQ(2u, bitFloor<std::uint32_t>(2u));
+    EXPECT_EQ(2u, bitFloor<std::uint32_t>(3u));
+    EXPECT_EQ(4u, bitFloor<std::uint32_t>(5u));
+    EXPECT_EQ(8u, bitFloor<std::uint32_t>(8u));
+    EXPECT_EQ(8u, bitFloor<std::uint32_t>(15u));
+    EXPECT_EQ(0x80000000u, bitFloor<std::uint32_t>(0xFFFFFFFFu));
+}

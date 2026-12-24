@@ -8,6 +8,18 @@
 using namespace bbcore;
 using namespace bbcore::fs;
 
+namespace {
+
+// relativeTo() must succeed for these cases; assert before touching value() so
+// a failure is a clean test failure rather than UB under NDEBUG.
+std::string Rel(const char* path, const char* base) {
+    const Result<Path, std::string> result = Path(path).relativeTo(Path(base));
+    EXPECT_TRUE(result.isOk()) << result.error();
+    return result.isOk() ? result.value().asPosix() : std::string();
+}
+
+}  // namespace
+
 TEST(PathTest, DefaultAndNormalization) {
     EXPECT_EQ(Path().asPosix(), ".");
     EXPECT_EQ(Path("").asPosix(), ".");
@@ -267,4 +279,93 @@ TEST(PathTest, StringViewAndStringConstruction) {
     EXPECT_EQ(fromString.asPosix(), "dir/sub/file.txt");
     EXPECT_EQ(fromStringView, fromString);
     EXPECT_EQ(fromChars, fromString);
+}
+
+TEST(PathTest, RelativeTo) {
+    // Same directory and direct children.
+    EXPECT_EQ(Rel("/a/b", "/a/b"), ".");
+    EXPECT_EQ(Rel("/a/b/c", "/a/b"), "c");
+    EXPECT_EQ(Rel("/a/b/c/d.txt", "/a"), "b/c/d.txt");
+    EXPECT_EQ(Rel("/a/b", "/"), "a/b");
+
+    // Relative bases, including the empty path.
+    EXPECT_EQ(Rel("a/b/c", "a"), "b/c");
+    EXPECT_EQ(Rel("a/b", "."), "a/b");
+    EXPECT_EQ(Rel(".", "."), ".");
+
+    // ".." segments are resolved lexically before the comparison.
+    EXPECT_EQ(Rel("a/b/../c", "a"), "c");
+    EXPECT_EQ(Rel("a/x/../y", "a/x/.."), "y");
+    EXPECT_EQ(Rel("/a/b/../c", "/a"), "c");
+
+    // Not below the base.
+    EXPECT_TRUE(Path("/a/b").relativeTo("/a/b/c").isErr());
+    EXPECT_TRUE(Path("/a/b").relativeTo("/x").isErr());
+    EXPECT_TRUE(Path("a/b").relativeTo("a/b/c").isErr());
+
+    // Different roots: absolute vs relative, drive letters, UNC shares.
+    EXPECT_TRUE(Path("a/b").relativeTo("/a").isErr());
+    EXPECT_TRUE(Path("/a/b").relativeTo("a").isErr());
+    EXPECT_TRUE(Path("C:/a/b").relativeTo("D:/a").isErr());
+    EXPECT_TRUE(Path("C:/a/b").relativeTo("//server/share/a").isErr());
+    EXPECT_TRUE(Path("//server/share/a").relativeTo("//other/share/a").isErr());
+
+    // Matching roots still work.
+    EXPECT_EQ(Rel("C:/a/b", "C:/a"), "b");
+    EXPECT_EQ(Rel("//server/share/a/b", "//server/share/a"), "b");
+    EXPECT_EQ(Rel("//server/share/a", "//server/share"), "a");
+}
+
+TEST(PathTest, CommonPrefix) {
+    EXPECT_EQ(Path("/a/b/c").commonPrefix(Path("/a/b/d")).asPosix(), "/a/b");
+    EXPECT_EQ(Path("/a/b").commonPrefix(Path("/a/b")).asPosix(), "/a/b");
+    EXPECT_EQ(Path("/a/b").commonPrefix(Path("/a/b/c")).asPosix(), "/a/b");
+    EXPECT_EQ(Path("a/b").commonPrefix(Path("a/b/c")).asPosix(), "a/b");
+    EXPECT_EQ(Path("C:/a/b").commonPrefix(Path("C:/a/c")).asPosix(), "C:/a");
+    EXPECT_EQ(Path("//server/share/a/x").commonPrefix(Path("//server/share/a/y")).asPosix(),
+              "//server/share/a");
+
+    // No shared segment yields the empty path, even when the roots match.
+    EXPECT_EQ(Path("/a/b").commonPrefix(Path("/x/y")).asPosix(), ".");
+    EXPECT_EQ(Path("a/b").commonPrefix(Path("x/y")).asPosix(), ".");
+    EXPECT_EQ(Path(".").commonPrefix(Path("a")).asPosix(), ".");
+    EXPECT_EQ(Path("//server/share/a").commonPrefix(Path("//server/share/b")).asPosix(), ".");
+
+    // Roots are not required to match: only the shared segments are kept.
+    EXPECT_EQ(Path("/a/b").commonPrefix(Path("a/b")).asPosix(), "a/b");
+    EXPECT_EQ(Path("C:/a/b").commonPrefix(Path("D:/a/b")).asPosix(), "a/b");
+
+    // ".." segments are resolved lexically first.
+    EXPECT_EQ(Path("a/b/../c").commonPrefix(Path("a/c/d")).asPosix(), "a/c");
+}
+
+TEST(PathTest, IsWithin) {
+    // Self and descendants.
+    EXPECT_TRUE(Path("/a/b").isWithin(Path("/a/b")));
+    EXPECT_TRUE(Path("/a/b/c").isWithin(Path("/a/b")));
+    EXPECT_TRUE(Path("/a/b/c").isWithin(Path("/")));
+    EXPECT_TRUE(Path("a/b/c").isWithin(Path("a/b")));
+    EXPECT_TRUE(Path("a/b").isWithin(Path(".")));
+
+    // Ancestors and siblings are not within.
+    EXPECT_FALSE(Path("/a").isWithin(Path("/a/b")));
+    EXPECT_FALSE(Path("/a/b").isWithin(Path("/x")));
+    EXPECT_FALSE(Path("/a/c").isWithin(Path("/a/b")));
+
+    // Segment boundaries: "a/bc" is not inside "a/b".
+    EXPECT_FALSE(Path("a/bc").isWithin(Path("a/b")));
+    EXPECT_FALSE(Path("a/bc/d").isWithin(Path("a/b")));
+    EXPECT_TRUE(Path("a/b/c").isWithin(Path("a/b")));
+
+    // Different roots never match.
+    EXPECT_FALSE(Path("/a/b").isWithin(Path("a")));
+    EXPECT_FALSE(Path("a/b").isWithin(Path("/a")));
+    EXPECT_FALSE(Path("C:/a/b").isWithin(Path("D:/a")));
+    EXPECT_FALSE(Path("//server/share/a").isWithin(Path("//other/share/a")));
+    EXPECT_TRUE(Path("C:/a/b").isWithin(Path("C:/a")));
+    EXPECT_TRUE(Path("//server/share/a/b").isWithin(Path("//server/share/a")));
+
+    // ".." segments are resolved lexically first.
+    EXPECT_TRUE(Path("a/b/../c").isWithin(Path("a")));
+    EXPECT_FALSE(Path("a/../b").isWithin(Path("a")));
 }
