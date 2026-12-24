@@ -127,7 +127,9 @@ public:
     bool empty() const noexcept { return m_entries.empty(); }
     size_type capacity() const noexcept { return m_capacity; }
 
-    void swap(LruCache& other) noexcept {
+    // Not noexcept: the lookup map swaps the user-provided Hash/Equal through
+    // ADL, and a user-provided swap may throw.
+    void swap(LruCache& other) {
         // Swapping the lists keeps iterators pointing at the same elements
         // (std::list::swap just relinks nodes), so swapping the lookup maps
         // together with them keeps both caches consistent.

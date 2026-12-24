@@ -1051,10 +1051,13 @@ private:
     std::FILE* m_file;
 };
 
-// Removes a temporary file on scope exit unless dismissed.
+// Removes a temporary file on scope exit unless dismissed. Declare it before
+// the handle guard that owns the file so the handle is closed first.
 class TempFileGuard {
 public:
-    explicit TempFileGuard(Path path) : m_path(std::move(path)) {}
+    TempFileGuard() noexcept : m_active(false) {}
+
+    explicit TempFileGuard(Path path) : m_path(std::move(path)), m_active(true) {}
 
     ~TempFileGuard() {
         if (m_active) {
@@ -1067,6 +1070,11 @@ public:
         }
     }
 
+    void arm(Path path) {
+        m_path = std::move(path);
+        m_active = true;
+    }
+
     void dismiss() noexcept { m_active = false; }
 
 private:
@@ -1074,7 +1082,7 @@ private:
     TempFileGuard& operator=(const TempFileGuard&);
 
     Path m_path;
-    bool m_active = true;
+    bool m_active;
 };
 
 } // namespace detail
@@ -1140,8 +1148,11 @@ inline Result<Unit, std::string> copyFile(const Path& from, const Path& to) {
         return Result<Unit, std::string>::Err(
             detail::makeError("copyFile", to, "cannot create a unique temporary file"));
     }
+    // Declared before outputGuard so the handle is closed before the temporary
+    // is removed (Windows cannot delete a file that is still open).
+    detail::TempFileGuard tempGuard;
     detail::FileHandleGuard outputGuard(outputFile);
-    detail::TempFileGuard tempGuard(tempPath);
+    tempGuard.arm(tempPath);
     std::vector<char> buffer(64u * 1024u);
     std::string error;
     for (;;) {
