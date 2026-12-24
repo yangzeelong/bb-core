@@ -177,8 +177,10 @@ TEST(ThreadPoolTest, SubmitRacingShutdownNeverLosesAcceptedTasks) {
 
 TEST(ThreadPoolTest, ConcurrentSubmitFromMultipleProducers) {
     ThreadPool pool(4);
-    constexpr int kProducers = 4;
-    constexpr int kTasksPerProducer = 25;
+    // static constexpr: MSVC C3493 rejects capturing a plain constexpr local
+    // without a default capture mode.
+    static constexpr int kProducers = 4;
+    static constexpr int kTasksPerProducer = 25;
     std::atomic<int> sum(0);
 
     std::vector<std::thread> producers;

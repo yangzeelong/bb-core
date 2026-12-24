@@ -91,7 +91,9 @@ inline std::string formatIso8601(const SystemClock::time_point& timePoint) {
         return std::string();
     }
 #endif
-    char buffer[32];
+    // 64 bytes: GCC's -Wformat-truncation assumes an int year can take up to
+    // 11 characters, so the 32-byte worst case needs headroom.
+    char buffer[64];
     std::snprintf(buffer, sizeof(buffer), "%04d-%02d-%02dT%02d:%02d:%02d.%03lldZ",
                   utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min,
                   utc.tm_sec, static_cast<long long>(millis));
