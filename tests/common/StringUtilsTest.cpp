@@ -214,3 +214,28 @@ TEST(StringUtilsTest, IntegerParserRejectsLeadingWhitespaceAndUnsignedSigns) {
     EXPECT_FALSE(IntegerParser<unsigned int>::parse(" 42", smallUnsigned, error));
     EXPECT_FALSE(IntegerParser<unsigned int>::parse(" -0", smallUnsigned, error));
 }
+
+TEST(StringUtilsTest, FormatByteSizeBinary) {
+    EXPECT_EQ(formatByteSize(0), "0 B");
+    EXPECT_EQ(formatByteSize(1), "1 B");
+    EXPECT_EQ(formatByteSize(512), "512 B");
+    EXPECT_EQ(formatByteSize(1023), "1023 B");
+    EXPECT_EQ(formatByteSize(1024), "1.0 KiB");
+    EXPECT_EQ(formatByteSize(1536), "1.5 KiB");
+    EXPECT_EQ(formatByteSize(1048576), "1.0 MiB");
+    EXPECT_EQ(formatByteSize(1000000000), "953.7 MiB");
+    EXPECT_EQ(formatByteSize(1099511627776ull), "1.0 TiB");
+    EXPECT_EQ(formatByteSize(1125899906842624ull), "1.0 PiB");
+}
+
+TEST(StringUtilsTest, FormatByteSizeDecimal) {
+    EXPECT_EQ(formatByteSize(0, false), "0 B");
+    EXPECT_EQ(formatByteSize(512, false), "512 B");
+    EXPECT_EQ(formatByteSize(999, false), "999 B");
+    EXPECT_EQ(formatByteSize(1000, false), "1.0 KB");
+    EXPECT_EQ(formatByteSize(1500, false), "1.5 KB");
+    EXPECT_EQ(formatByteSize(1000000, false), "1.0 MB");
+    EXPECT_EQ(formatByteSize(1000000000, false), "1.0 GB");
+    EXPECT_EQ(formatByteSize(1000000000000ull, false), "1.0 TB");
+    EXPECT_EQ(formatByteSize(1000000000000000ull, false), "1.0 PB");
+}

@@ -25,6 +25,16 @@ long currentProcessId() {
 #endif
 }
 
+// Fails the current test when `dir` still holds an atomic-write temporary.
+void expectNoTemporaryLeftovers(const Path& dir) {
+    const Result<std::vector<Path>, std::string> entries = listDirectory(dir);
+    ASSERT_TRUE(entries.isOk()) << entries.error();
+    for (const Path& entry : entries.value()) {
+        EXPECT_EQ(entry.name().find(".bbcore_"), std::string::npos)
+            << "leftover temporary: " << entry.asPosix();
+    }
+}
+
 class FileSystemTest : public ::testing::Test {
 protected:
     void SetUp() override {
@@ -415,4 +425,99 @@ TEST_F(FileSystemTest, ErrorPathsAndMessages) {
     EXPECT_TRUE(createDirectories(file / "child").isErr());
     EXPECT_TRUE(listDirectory(file).isErr());
     EXPECT_TRUE(copyFile(file, file / "child").isErr());
+}
+
+TEST_F(FileSystemTest, WriteTextAtomicCreatesAndReplaces) {
+    const Path file = m_base / "atomic.txt";
+    ASSERT_TRUE(writeTextAtomic(file, "first").isOk());
+    EXPECT_TRUE(isFile(file).value());
+    EXPECT_EQ(readText(file).value(), "first");
+    expectNoTemporaryLeftovers(m_base);
+
+    const std::string updated = "second, longer content";
+    ASSERT_TRUE(writeTextAtomic(file, updated).isOk());
+    EXPECT_EQ(readText(file).value(), updated);
+    EXPECT_EQ(fileSize(file).value(), static_cast<std::uint64_t>(updated.size()));
+    expectNoTemporaryLeftovers(m_base);
+
+    // An empty payload truncates the destination, like `writeText` does.
+    ASSERT_TRUE(writeTextAtomic(file, "").isOk());
+    EXPECT_EQ(fileSize(file).value(), 0u);
+    EXPECT_EQ(readText(file).value(), "");
+    expectNoTemporaryLeftovers(m_base);
+}
+
+TEST_F(FileSystemTest, WriteTextAtomicReplacesExistingContent) {
+    const Path file = m_base / "atomic_replace.txt";
+    ASSERT_TRUE(writeText(file, "old content").isOk());
+    ASSERT_TRUE(writeTextAtomic(file, "new").isOk());
+    EXPECT_EQ(readText(file).value(), "new");
+    expectNoTemporaryLeftovers(m_base);
+
+    const std::string longer = "new content that is longer than the old one";
+    ASSERT_TRUE(writeTextAtomic(file, longer).isOk());
+    EXPECT_EQ(readText(file).value(), longer);
+    EXPECT_EQ(fileSize(file).value(), static_cast<std::uint64_t>(longer.size()));
+    expectNoTemporaryLeftovers(m_base);
+}
+
+TEST_F(FileSystemTest, WriteTextAtomicMissingDirectory) {
+    const Path missing = m_base / "no_such_dir" / "file.txt";
+    const Result<Unit, std::string> result = writeTextAtomic(missing, "x");
+    ASSERT_TRUE(result.isErr());
+    EXPECT_NE(result.error().find("fs::writeTextAtomic"), std::string::npos);
+    EXPECT_NE(result.error().find("file.txt"), std::string::npos);
+    EXPECT_FALSE(exists(missing).value());
+    expectNoTemporaryLeftovers(m_base);
+
+    // A regular file used as a directory fails the same way.
+    const Path blocker = m_base / "atomic_blocker.txt";
+    ASSERT_TRUE(writeText(blocker, "x").isOk());
+    const Result<Unit, std::string> blocked = writeTextAtomic(blocker / "child.txt", "x");
+    ASSERT_TRUE(blocked.isErr());
+    EXPECT_NE(blocked.error().find("fs::writeTextAtomic"), std::string::npos);
+    expectNoTemporaryLeftovers(m_base);
+}
+
+TEST_F(FileSystemTest, WriteTextAtomicCleansUpTemporaryOnFailure) {
+    // Replacing a directory with a file fails after the temporary has already
+    // been written, so the temporary must be removed again.
+    const Path dir = m_base / "atomic_target_dir";
+    ASSERT_TRUE(createDirectory(dir).isOk());
+    const Result<Unit, std::string> result = writeTextAtomic(dir, "x");
+    ASSERT_TRUE(result.isErr());
+    EXPECT_NE(result.error().find("fs::writeTextAtomic"), std::string::npos);
+    EXPECT_TRUE(isDirectory(dir).value());
+
+    const Result<std::vector<Path>, std::string> entries = listDirectory(m_base);
+    ASSERT_TRUE(entries.isOk()) << entries.error();
+    ASSERT_EQ(entries.value().size(), 1u);
+    EXPECT_EQ(entries.value()[0].name(), "atomic_target_dir");
+}
+
+TEST_F(FileSystemTest, WriteBytesAtomicRoundTrip) {
+    const std::vector<std::uint8_t> raw = {0x00, 0xFF, 0x00, 'A', 0x00, 0x7F, 0x00};
+    const Bytes data = Bytes::Copy(raw.data(), raw.size());
+    const Path file = m_base / "atomic.bin";
+    ASSERT_TRUE(writeBytesAtomic(file, data).isOk());
+    const Result<Bytes, std::string> read = readBytes(file);
+    ASSERT_TRUE(read.isOk());
+    EXPECT_EQ(read.value(), data);
+    EXPECT_EQ(fileSize(file).value(), static_cast<std::uint64_t>(raw.size()));
+    expectNoTemporaryLeftovers(m_base);
+
+    // A shorter payload must not leave the previous tail behind.
+    const Bytes shorter = Bytes::Copy(std::string("\0\0", 2));
+    ASSERT_TRUE(writeBytesAtomic(file, shorter).isOk());
+    EXPECT_EQ(fileSize(file).value(), 2u);
+    EXPECT_EQ(readBytes(file).value(), shorter);
+
+    const Bytes empty = Bytes();
+    ASSERT_TRUE(writeBytesAtomic(file, empty).isOk());
+    EXPECT_EQ(fileSize(file).value(), 0u);
+    EXPECT_TRUE(readBytes(file).value().empty());
+    expectNoTemporaryLeftovers(m_base);
+
+    EXPECT_TRUE(writeBytesAtomic(m_base / "missing_dir" / "x.bin", data).isErr());
+    expectNoTemporaryLeftovers(m_base);
 }

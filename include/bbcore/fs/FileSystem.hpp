@@ -300,14 +300,15 @@ inline bool sameFileIdentity(const Path&, const Path&) {
     return false;
 }
 
-inline Result<Unit, std::string> replaceFileEntry(const Path& from, const Path& to) {
+inline Result<Unit, std::string> replaceFileEntry(const Path& from, const Path& to,
+                                                  const char* operation) {
     const Result<std::wstring, std::string> wideFrom = toWide(from.string());
     if (wideFrom.isErr()) {
-        return Result<Unit, std::string>::Err(makeError("copyFile", from, wideFrom.error()));
+        return Result<Unit, std::string>::Err(makeError(operation, from, wideFrom.error()));
     }
     const Result<std::wstring, std::string> wideTo = toWide(to.string());
     if (wideTo.isErr()) {
-        return Result<Unit, std::string>::Err(makeError("copyFile", to, wideTo.error()));
+        return Result<Unit, std::string>::Err(makeError(operation, to, wideTo.error()));
     }
     // MOVEFILE_REPLACE_EXISTING (0x1) | MOVEFILE_WRITE_THROUGH (0x8).
     if (win32::MoveFileExW(wideFrom.value().c_str(), wideTo.value().c_str(),
@@ -319,7 +320,7 @@ inline Result<Unit, std::string> replaceFileEntry(const Path& from, const Path& 
     // platformErrorText (which would look it up in the strerror table).
     const unsigned long lastError = win32::GetLastError();
     return Result<Unit, std::string>::Err(
-        makeError("copyFile", to, "Win32 error " + std::to_string(lastError)));
+        makeError(operation, to, "Win32 error " + std::to_string(lastError)));
 }
 
 inline Result<Unit, std::string> createSingleDirectory(const Path& path) {
@@ -509,10 +510,13 @@ inline Result<std::FILE*, std::string> openWriteFile(const Path& path) {
 
 // Opens `path` for writing, creating it exclusively (O_EXCL). Returns
 // Ok(nullptr) when the path already exists so callers can retry with another
-// name; never follows a pre-existing symlink. `mode` is ignored on Windows.
+// name; never follows a pre-existing symlink. `mode` and `exactMode` are
+// ignored on Windows.
 inline Result<std::FILE*, std::string> openWriteFileExclusive(const Path& path,
-                                                              std::uint32_t mode) {
+                                                              std::uint32_t mode,
+                                                              bool exactMode) {
     (void)mode;
+    (void)exactMode;
     const Result<std::wstring, std::string> wide = toWide(path.string());
     if (wide.isErr()) {
         return Result<std::FILE*, std::string>::Err(makeError("write", path, wide.error()));
@@ -603,7 +607,8 @@ inline bool sameFileIdentity(const Path& first, const Path& second) {
     return firstInfo.st_dev == secondInfo.st_dev && firstInfo.st_ino == secondInfo.st_ino;
 }
 
-inline Result<Unit, std::string> replaceFileEntry(const Path& from, const Path& to) {
+inline Result<Unit, std::string> replaceFileEntry(const Path& from, const Path& to,
+                                                  const char* operation) {
     const std::string nativeFrom = from.string();
     const std::string nativeTo = to.string();
     errno = 0;
@@ -612,7 +617,7 @@ inline Result<Unit, std::string> replaceFileEntry(const Path& from, const Path& 
     }
     const int errorNumber = errno;
     return Result<Unit, std::string>::Err(
-        makeError("copyFile", to, platformErrorText(errorNumber)));
+        makeError(operation, to, platformErrorText(errorNumber)));
 }
 
 inline Result<Unit, std::string> createSingleDirectory(const Path& path) {
@@ -753,14 +758,20 @@ inline Result<std::FILE*, std::string> openWriteFile(const Path& path) {
 
 // Opens `path` for writing, creating it exclusively (O_EXCL). Returns
 // Ok(nullptr) when the path already exists so callers can retry with another
-// name; never follows a pre-existing symlink. `mode` is applied exactly (the
-// process umask is bypassed with fchmod) so a copied file keeps its source
-// permissions.
+// name; never follows a pre-existing symlink. With `exactMode` the mode is
+// applied with fchmod (bypassing the umask) so a copied file keeps its source
+// permissions; without it the umask applies as for a plain open.
 inline Result<std::FILE*, std::string> openWriteFileExclusive(const Path& path,
-                                                              std::uint32_t mode) {
+                                                              std::uint32_t mode,
+                                                              bool exactMode) {
     const std::string native = path.string();
     errno = 0;
-    const int fd = ::open(native.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+    // exactMode opens with 0600 and widens afterwards, so the file is never
+    // briefly more permissive than requested; otherwise the requested mode is
+    // passed to open() and the umask applies, like a plain fopen("wb").
+    const mode_t openMode =
+        exactMode ? static_cast<mode_t>(0600) : static_cast<mode_t>(mode & 07777u);
+    const int fd = ::open(native.c_str(), O_WRONLY | O_CREAT | O_EXCL, openMode);
     if (fd < 0) {
         const int errorNumber = errno;
         if (errorNumber == EEXIST) {
@@ -769,7 +780,7 @@ inline Result<std::FILE*, std::string> openWriteFileExclusive(const Path& path,
         return Result<std::FILE*, std::string>::Err(
             makeError("write", path, platformErrorText(errorNumber)));
     }
-    if (::fchmod(fd, static_cast<mode_t>(mode & 07777u)) != 0) {
+    if (exactMode && ::fchmod(fd, static_cast<mode_t>(mode & 07777u)) != 0) {
         const int errorNumber = errno;
         ::close(fd);
         return Result<std::FILE*, std::string>::Err(
@@ -1085,6 +1096,84 @@ private:
     bool m_active;
 };
 
+// Writes `size` bytes from `data` into a unique temporary file in the
+// destination directory and then replaces `path` with it atomically, so a
+// reader either sees the previous content or the complete new content. Any
+// failure removes the temporary again; a crash between the write and the
+// rename can leave a `.bbcore_write_tmp_*` file behind (same trade-off as
+// `copyFile`). `operation` only names the caller in error messages.
+//
+// The guarantee is visibility atomicity, not durability: the data is not
+// fsync'ed, so a power loss right after the call may still lose it. When
+// `path` is a symlink the link itself is replaced rather than written through
+// (unlike `writeText`).
+//
+// Permissions: the temporary is created through `openWriteFileExclusive` with
+// mode 0666 and the umask in effect, i.e. the same bits a plain `writeText`
+// would give a newly created file. An existing destination's mode is not
+// preserved, which matches what `writeText` gives a newly created file.
+inline Result<Unit, std::string> writeFileAtomic(const Path& path, const void* data,
+                                                 std::size_t size, const char* operation) {
+    // The parent is checked before the temporary exists, so a missing (or non
+    // directory) parent is reported against the destination path.
+    const Path directory = path.parent();
+    const Result<FileStatus, std::string> parent = queryStatus(directory, true);
+    if (parent.isErr()) {
+        return Result<Unit, std::string>::Err(parent.error());
+    }
+    if (!parent.value().exists) {
+        return Result<Unit, std::string>::Err(
+            makeError(operation, path, "no such file or directory"));
+    }
+    if (!parent.value().isDirectory) {
+        return Result<Unit, std::string>::Err(
+            makeError(operation, path, "parent is not a directory"));
+    }
+    Path tempPath;
+    std::FILE* outputFile = nullptr;
+    for (int attempt = 0; attempt < 100 && outputFile == nullptr; ++attempt) {
+        tempPath = directory / Path(".bbcore_write_tmp_" +
+                                    std::to_string(currentProcessIdNumber()) + "_" +
+                                    std::to_string(nextCopySequence()));
+        const Result<std::FILE*, std::string> created =
+            openWriteFileExclusive(tempPath, 0666u, false);
+        if (created.isErr()) {
+            return Result<Unit, std::string>::Err(makeError(operation, path, created.error()));
+        }
+        outputFile = created.value();
+    }
+    if (outputFile == nullptr) {
+        return Result<Unit, std::string>::Err(
+            makeError(operation, path, "cannot create a unique temporary file"));
+    }
+    // Declared before outputGuard so the handle is closed before the temporary
+    // is removed (Windows cannot delete a file that is still open).
+    TempFileGuard tempGuard;
+    FileHandleGuard outputGuard(outputFile);
+    tempGuard.arm(tempPath);
+    std::string error;
+    if (size > 0) {
+        errno = 0;
+        const std::size_t written = std::fwrite(data, 1, size, outputGuard.get());
+        if (written != size) {
+            error = makeError(operation, path, platformErrorText(errno));
+        }
+    }
+    errno = 0;
+    if (std::fclose(outputGuard.release()) != 0 && error.empty()) {
+        error = makeError(operation, path, platformErrorText(errno));
+    }
+    if (!error.empty()) {
+        return Result<Unit, std::string>::Err(std::move(error));
+    }
+    const Result<Unit, std::string> replaced = replaceFileEntry(tempPath, path, operation);
+    if (replaced.isErr()) {
+        return Result<Unit, std::string>::Err(replaced.error());
+    }
+    tempGuard.dismiss();
+    return Result<Unit, std::string>::Ok(Unit{});
+}
+
 } // namespace detail
 
 inline Result<Unit, std::string> copyFile(const Path& from, const Path& to) {
@@ -1138,7 +1227,7 @@ inline Result<Unit, std::string> copyFile(const Path& from, const Path& to) {
                                       std::to_string(detail::currentProcessIdNumber()) + "_" +
                                       std::to_string(detail::nextCopySequence()));
         const Result<std::FILE*, std::string> created =
-            detail::openWriteFileExclusive(tempPath, mode);
+            detail::openWriteFileExclusive(tempPath, mode, true);
         if (created.isErr()) {
             return Result<Unit, std::string>::Err(created.error());
         }
@@ -1181,7 +1270,7 @@ inline Result<Unit, std::string> copyFile(const Path& from, const Path& to) {
     if (!error.empty()) {
         return Result<Unit, std::string>::Err(std::move(error));
     }
-    const Result<Unit, std::string> replaced = detail::replaceFileEntry(tempPath, to);
+    const Result<Unit, std::string> replaced = detail::replaceFileEntry(tempPath, to, "copyFile");
     if (replaced.isErr()) {
         return Result<Unit, std::string>::Err(replaced.error());
     }
@@ -1324,6 +1413,19 @@ inline Result<Unit, std::string> writeBytes(const Path& path, const Bytes& bytes
         return Result<Unit, std::string>::Err(std::move(error));
     }
     return Result<Unit, std::string>::Ok(Unit{});
+}
+
+// Writes `text` to a unique temporary file in the destination directory and
+// atomically replaces `path` with it, so concurrent readers never observe a
+// partially written file. The destination directory must already exist.
+// See `detail::writeFileAtomic` for the permission and crash-leftover notes.
+inline Result<Unit, std::string> writeTextAtomic(const Path& path, StringView text) {
+    return detail::writeFileAtomic(path, text.data(), text.size(), "writeTextAtomic");
+}
+
+// Binary counterpart of `writeTextAtomic`; embedded NUL bytes are preserved.
+inline Result<Unit, std::string> writeBytesAtomic(const Path& path, const Bytes& bytes) {
+    return detail::writeFileAtomic(path, bytes.data(), bytes.size(), "writeBytesAtomic");
 }
 
 // Path convenience wrappers (declared in Path.hpp).

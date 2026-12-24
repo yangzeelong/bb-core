@@ -4,9 +4,20 @@
 #include <memory>
 #include <type_traits>
 #include <stdexcept>
+#include <utility>
 
 template <class T>
 struct is_always_false : std::false_type {};
+
+// Detects Optional<U> so andThen can reject callables that return a plain value.
+template <class T>
+class Optional;
+
+template <class T>
+struct IsOptional : std::false_type {};
+
+template <class T>
+struct IsOptional<Optional<T>> : std::true_type {};
 
 namespace {
 struct OptionalNullStruct {};
@@ -127,6 +138,61 @@ public:
         return val;
     }
 
+    // Rust-style combinators. map/andThen/filter never touch the stored value
+    // when the optional is empty, so they are safe to call on an empty one.
+    template <typename F>
+    Optional<typename std::decay<decltype(std::declval<F&>()(std::declval<const T&>()))>::type>
+    map(F&& fn) const {
+        using U = typename std::decay<decltype(std::declval<F&>()(
+            std::declval<const T&>()))>::type;
+        if (!m_hasValue) {
+            return nullOpt;
+        }
+        return Optional<U>(std::forward<F>(fn)(m_value));
+    }
+
+    template <typename F>
+    typename std::decay<decltype(std::declval<F&>()(std::declval<const T&>()))>::type
+    andThen(F&& fn) const {
+        using R = typename std::decay<decltype(std::declval<F&>()(
+            std::declval<const T&>()))>::type;
+        static_assert(IsOptional<R>::value,
+                      "andThen requires the callable to return an Optional");
+        if (!m_hasValue) {
+            return R();
+        }
+        return std::forward<F>(fn)(m_value);
+    }
+
+    template <typename P>
+    Optional<T> filter(P&& pred) const {
+        if (!m_hasValue || !static_cast<bool>(std::forward<P>(pred)(m_value))) {
+            return nullOpt;
+        }
+        return *this;
+    }
+
+    // Moves the value out and leaves the optional empty. Throws like value()
+    // when empty. If T's move constructor throws, the optional still reports a
+    // value, but the stored object may be left moved-from.
+    T take() {
+        if (!m_hasValue) {
+            throw std::runtime_error("Option does not contain a value");
+        }
+        T result(std::move(m_value));
+        reset();
+        return result;
+    }
+
+    // Replaces the contents (empty or not) and returns *this. Exception-safe:
+    // if construction throws, the optional is left empty.
+    Optional& replace(T value) {
+        reset();
+        new (&m_value) T(std::move(value));
+        m_hasValue = true;
+        return *this;
+    }
+
     T& operator*() { return value(); }
 
     T const& operator*() const { return value(); }
@@ -141,6 +207,20 @@ private:
     };
     bool m_hasValue;
 };
+
+// Two optionals are equal when both are empty, or when both hold equal values.
+template <class T>
+bool operator==(const Optional<T>& lhs, const Optional<T>& rhs) {
+    if (lhs.hasValue() != rhs.hasValue()) {
+        return false;
+    }
+    return !lhs.hasValue() || lhs.value() == rhs.value();
+}
+
+template <class T>
+bool operator!=(const Optional<T>& lhs, const Optional<T>& rhs) {
+    return !(lhs == rhs);
+}
 
 template <class T>
 class Optional<T*> {

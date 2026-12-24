@@ -74,6 +74,22 @@ public:
     // Resolves "." and ".." lexically (no filesystem access).
     Path lexicallyNormal() const;
 
+    // Relative path leading from `base` to `*this`. Both sides are resolved
+    // lexically first, so "a/b/../c" is treated as "a/c". Returns Err when the
+    // roots differ (drive letter, UNC share, absolute vs relative) or when
+    // `*this` is not below `base`; `*this == base` yields ".".
+    Result<Path, std::string> relativeTo(const Path& base) const;
+
+    // Longest shared leading run of segments, compared case-sensitively after
+    // lexical normalization. The root is preserved when both sides share it;
+    // otherwise the result is relative. No shared segment yields Path() (".").
+    Path commonPrefix(const Path& other) const;
+
+    // True when `*this` equals `base` or lies below it. Segments are compared
+    // whole and case-sensitively, so "a/bc" is not within "a/b". A different
+    // root (drive, UNC share, absolute vs relative) is never within.
+    bool isWithin(const Path& base) const;
+
     // Glob matching against the normalized '/'-separated path. Supported
     // wildcards: `*` (any run of non-separator characters), `?` (one
     // non-separator character), `**` (any characters including separators),
@@ -644,6 +660,67 @@ inline Path Path::lexicallyNormal() const {
     }
     parts.parts = std::move(stack);
     return Path(detail::buildPath(parts));
+}
+
+inline Result<Path, std::string> Path::relativeTo(const Path& base) const {
+    const detail::PathParts self = detail::parseNormalized(lexicallyNormal().asPosix());
+    const detail::PathParts root = detail::parseNormalized(base.lexicallyNormal().asPosix());
+    if (self.kind != root.kind || self.prefix != root.prefix) {
+        return Result<Path, std::string>::Err("fs::relativeTo: " + string() +
+                                              ": different root than " + base.string());
+    }
+    std::size_t common = 0;
+    while (common < root.parts.size() && common < self.parts.size() &&
+           root.parts[common] == self.parts[common]) {
+        ++common;
+    }
+    if (common != root.parts.size()) {
+        return Result<Path, std::string>::Err("fs::relativeTo: " + string() +
+                                              ": not under " + base.string());
+    }
+    if (common == self.parts.size()) {
+        return Result<Path, std::string>::Ok(Path("."));
+    }
+    return Result<Path, std::string>::Ok(Path(detail::joinSegments(self.parts, common)));
+}
+
+inline Path Path::commonPrefix(const Path& other) const {
+    const detail::PathParts lhs = detail::parseNormalized(lexicallyNormal().asPosix());
+    const detail::PathParts rhs = detail::parseNormalized(other.lexicallyNormal().asPosix());
+    std::size_t common = 0;
+    while (common < lhs.parts.size() && common < rhs.parts.size() &&
+           lhs.parts[common] == rhs.parts[common]) {
+        ++common;
+    }
+    if (common == 0) {
+        return Path();
+    }
+    detail::PathParts result;
+    if (lhs.kind == rhs.kind && lhs.prefix == rhs.prefix) {
+        result.kind = lhs.kind;
+        result.prefix = lhs.prefix;
+    }
+    for (std::size_t i = 0; i < common; ++i) {
+        result.parts.push_back(lhs.parts[i]);
+    }
+    return Path(detail::buildPath(result));
+}
+
+inline bool Path::isWithin(const Path& base) const {
+    const detail::PathParts self = detail::parseNormalized(lexicallyNormal().asPosix());
+    const detail::PathParts root = detail::parseNormalized(base.lexicallyNormal().asPosix());
+    if (self.kind != root.kind || self.prefix != root.prefix) {
+        return false;
+    }
+    if (self.parts.size() < root.parts.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < root.parts.size(); ++i) {
+        if (self.parts[i] != root.parts[i]) {
+            return false;
+        }
+    }
+    return true;
 }
 
 inline bool Path::matches(StringView pattern) const {

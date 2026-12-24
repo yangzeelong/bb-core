@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -96,16 +97,17 @@ inline bool operator!=(const std::string& lhs, const SharedStr& rhs) {
     return !(rhs == lhs);
 }
 
-// Hashes the visible characters (FNV-1a), so slices hash like their contents.
+// Hashes the visible characters with FNV-1a 64, matching StringViewHash so that
+// equal contents hash equally (slices hash like their contents).
 struct SharedStrHash {
     std::size_t operator()(const SharedStr& value) const noexcept {
-        std::size_t hash = 1469598103934665603ull;
+        std::uint64_t hash = 14695981039346656037ull;
         const char* data = value.data();
         for (std::size_t index = 0; index < value.size(); ++index) {
             hash ^= static_cast<unsigned char>(data[index]);
             hash *= 1099511628211ull;
         }
-        return hash;
+        return static_cast<std::size_t>(hash);
     }
 };
 
