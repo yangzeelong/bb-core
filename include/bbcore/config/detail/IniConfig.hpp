@@ -28,7 +28,7 @@
 // then sections in first-appearance order.
 
 #include <cctype>
-#include <fstream>
+#include <cstdio>
 #include <map>
 #include <sstream>
 #include <string>
@@ -38,6 +38,7 @@
 #include "bbcore/common/StringUtils.hpp"
 #include "bbcore/config/ConfigTypes.hpp"
 #include "bbcore/config/IConfig.hpp"
+#include "bbcore/config/detail/FileIo.hpp"
 #include "bbcore/config/detail/KeyPath.hpp"
 
 namespace bbcore {
@@ -46,13 +47,32 @@ namespace config {
 class IniConfig : public IConfig {
 public:
     ConfigStatus parseFile(const std::string& path) override {
-        std::ifstream input(path);
-        if (!input.is_open()) {
+        std::FILE* file = detail::openReadFile(path);
+        if (file == nullptr) {
             return ConfigStatus{ConfigStatus::Code::FileNotFound, "cannot open '" + path + "'"};
         }
-        std::ostringstream buffer;
-        buffer << input.rdbuf();
-        return parseString(buffer.str());
+        std::string text;
+        char buffer[8192];
+        std::string error;
+        for (;;) {
+            const std::size_t count = std::fread(buffer, 1, sizeof(buffer), file);
+            if (count > 0) {
+                text.append(buffer, count);
+            }
+            if (count < sizeof(buffer)) {
+                if (std::ferror(file) != 0) {
+                    error = "cannot read '" + path + "'";
+                }
+                break;
+            }
+        }
+        if (std::fclose(file) != 0 && error.empty()) {
+            error = "cannot read '" + path + "'";
+        }
+        if (!error.empty()) {
+            return ConfigStatus{ConfigStatus::Code::ParseError, std::move(error)};
+        }
+        return parseString(text);
     }
 
     ConfigStatus parseString(const std::string& text) override {
@@ -213,11 +233,6 @@ public:
     }
 
     ConfigStatus save(const std::string& path) const override {
-        std::ofstream output(path);
-        if (!output.is_open()) {
-            return ConfigStatus{ConfigStatus::Code::FileNotFound, "cannot write '" + path + "'"};
-        }
-
         // Group entries by section while keeping first-appearance order.
         std::vector<std::string> sectionOrder;
         std::map<std::string, std::vector<const Entry*>> grouped;
@@ -238,21 +253,26 @@ public:
             }
         }
 
+        std::string out;
         bool wroteBlock = false;
         for (const std::string& name : order) {
             if (wroteBlock) {
-                output << '\n';
+                out += '\n';
             }
             if (!name.empty()) {
-                output << '[' << name << "]\n";
+                out += '[' + name + "]\n";
             }
             for (const Entry* entry : grouped[name]) {
-                output << entry->key << '=' << entry->value << '\n';
+                out += entry->key + '=' + entry->value + '\n';
             }
             wroteBlock = true;
         }
 
-        if (!output) {
+        const detail::WriteFileStatus written = detail::writeFileText(path, out);
+        if (written == detail::WriteFileStatus::CannotOpen) {
+            return ConfigStatus{ConfigStatus::Code::FileNotFound, "cannot write '" + path + "'"};
+        }
+        if (written != detail::WriteFileStatus::Ok) {
             return ConfigStatus{ConfigStatus::Code::WriteError, "cannot write '" + path + "'"};
         }
         return ConfigStatus{};

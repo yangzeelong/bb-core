@@ -1,4 +1,5 @@
 #include <bbcore/config/ConfigParserFactory.hpp>
+#include <bbcore/fs/TempDir.hpp>
 
 #include <gtest/gtest.h>
 
@@ -71,6 +72,23 @@ std::string tempPath(const char* suffix) {
 }
 
 } // namespace
+
+TEST(IniConfigTest, NonAsciiPathRoundTrip) {
+    const bbcore::Result<bbcore::fs::TempDir, std::string> temp =
+        bbcore::fs::TempDir::create("bbcore_ini_utf8");
+    ASSERT_TRUE(temp.isOk()) << temp.error();
+    const std::string path = (temp.value().path() / "配置_中文.ini").string();
+
+    ConfigParser parser = ConfigParserFactory::create(ConfigType::Ini);
+    ASSERT_TRUE(parser.set<std::string>("name", "中文").isOk());
+    ASSERT_TRUE(parser.set<int>("port", 8080).isOk());
+    ASSERT_TRUE(parser.save(path).isOk());
+
+    ConfigParser reloaded = ConfigParserFactory::create(ConfigType::Ini);
+    ASSERT_TRUE(reloaded.parseFile(path).isOk());
+    EXPECT_EQ(std::string("中文"), reloaded.getOr<std::string>("name", ""));
+    EXPECT_EQ(8080, reloaded.getOr<int>("port", 0));
+}
 
 TEST(IniConfigTest, ParsesTopLevelAndSections) {
     ConfigParser parser = ConfigParserFactory::create(ConfigType::Ini);

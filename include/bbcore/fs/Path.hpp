@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -72,6 +73,15 @@ public:
 
     // Resolves "." and ".." lexically (no filesystem access).
     Path lexicallyNormal() const;
+
+    // Glob matching against the normalized '/'-separated path. Supported
+    // wildcards: `*` (any run of non-separator characters), `?` (one
+    // non-separator character), `**` (any characters including separators),
+    // `**/` (zero or more directory segments; only special at the start of a
+    // segment, elsewhere `**` acts as `**` followed by a literal separator)
+    // and `[...]` character classes (`[!...]`/`[^...]` negates). A separator
+    // in the pattern matches either '/' or '\'.
+    bool matches(StringView pattern) const;
 
     bool operator==(const Path& other) const noexcept { return m_path == other.m_path; }
     bool operator!=(const Path& other) const noexcept { return m_path != other.m_path; }
@@ -284,7 +294,194 @@ inline std::vector<std::string> computeSuffixes(const std::string& name) {
     return result;
 }
 
+inline bool isGlobSeparator(char ch) { return ch == '/' || ch == '\\'; }
+
+struct GlobToken {
+    enum class Kind { Literal, AnyChar, Star, DoubleStar, DoubleStarSlash, Class };
+
+    Kind kind = Kind::Literal;
+    char literal = '\0';
+    bool negated = false;
+    std::vector<std::pair<char, char>> ranges;
+};
+
+inline bool globClassMatches(const GlobToken& token, char ch) {
+    bool matched = false;
+    const unsigned char code = static_cast<unsigned char>(ch);
+    for (const std::pair<char, char>& range : token.ranges) {
+        const unsigned char low = static_cast<unsigned char>(range.first);
+        const unsigned char high = static_cast<unsigned char>(range.second);
+        if (code >= low && code <= high) {
+            matched = true;
+            break;
+        }
+    }
+    return token.negated ? !matched : matched;
+}
+
+inline std::vector<GlobToken> globTokenize(StringView pattern) {
+    std::vector<GlobToken> tokens;
+    std::size_t i = 0;
+    while (i < pattern.size()) {
+        const char ch = pattern[i];
+        if (isGlobSeparator(ch)) {
+            GlobToken token;
+            token.kind = GlobToken::Kind::Literal;
+            token.literal = '/';
+            tokens.push_back(token);
+            ++i;
+            continue;
+        }
+        if (ch == '*') {
+            if (i + 1 < pattern.size() && pattern[i + 1] == '*') {
+                const bool atSegmentStart = i == 0 || isGlobSeparator(pattern[i - 1]);
+                if (atSegmentStart && i + 2 < pattern.size() &&
+                    isGlobSeparator(pattern[i + 2])) {
+                    GlobToken token;
+                    token.kind = GlobToken::Kind::DoubleStarSlash;
+                    tokens.push_back(token);
+                    i += 3;
+                } else {
+                    GlobToken token;
+                    token.kind = GlobToken::Kind::DoubleStar;
+                    tokens.push_back(token);
+                    i += 2;
+                }
+            } else {
+                GlobToken token;
+                token.kind = GlobToken::Kind::Star;
+                tokens.push_back(token);
+                ++i;
+                while (i < pattern.size() && pattern[i] == '*') {
+                    ++i;
+                }
+            }
+            continue;
+        }
+        if (ch == '?') {
+            GlobToken token;
+            token.kind = GlobToken::Kind::AnyChar;
+            tokens.push_back(token);
+            ++i;
+            continue;
+        }
+        if (ch == '[') {
+            std::size_t j = i + 1;
+            GlobToken token;
+            token.kind = GlobToken::Kind::Class;
+            if (j < pattern.size() && (pattern[j] == '!' || pattern[j] == '^')) {
+                token.negated = true;
+                ++j;
+            }
+            bool closed = false;
+            while (j < pattern.size()) {
+                if (pattern[j] == ']' && !token.ranges.empty()) {
+                    closed = true;
+                    break;
+                }
+                char low = pattern[j];
+                if (j + 2 < pattern.size() && pattern[j + 1] == '-' && pattern[j + 2] != ']') {
+                    char high = pattern[j + 2];
+                    if (low > high) {
+                        const char swap = low;
+                        low = high;
+                        high = swap;
+                    }
+                    token.ranges.push_back(std::make_pair(low, high));
+                    j += 3;
+                } else {
+                    token.ranges.push_back(std::make_pair(low, low));
+                    ++j;
+                }
+            }
+            if (!closed) {
+                GlobToken literal;
+                literal.kind = GlobToken::Kind::Literal;
+                literal.literal = '[';
+                tokens.push_back(literal);
+                ++i;
+                continue;
+            }
+            tokens.push_back(token);
+            i = j + 1;
+            continue;
+        }
+        GlobToken token;
+        token.kind = GlobToken::Kind::Literal;
+        token.literal = ch;
+        tokens.push_back(token);
+        ++i;
+    }
+    return tokens;
+}
+
 } // namespace detail
+
+// Matches `text` against a glob pattern. See `Path::matches` for the syntax.
+inline bool globMatch(StringView pattern, StringView text) {
+    std::string normalizedText;
+    normalizedText.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        normalizedText.push_back(detail::isGlobSeparator(text[i]) ? '/' : text[i]);
+    }
+    const std::vector<detail::GlobToken> tokens = detail::globTokenize(pattern);
+    const std::size_t tokenCount = tokens.size();
+    const std::size_t textSize = normalizedText.size();
+    // Guard the DP table size against multiplication overflow.
+    if (tokenCount + 1 > (std::numeric_limits<std::size_t>::max)() / (textSize + 1)) {
+        return false;
+    }
+    std::vector<unsigned char> table((tokenCount + 1) * (textSize + 1), 0);
+    auto cell = [&](std::size_t tokenIndex, std::size_t textIndex) -> unsigned char& {
+        return table[tokenIndex * (textSize + 1) + textIndex];
+    };
+    cell(tokenCount, textSize) = 1;
+    for (std::size_t i = tokenCount; i-- > 0;) {
+        for (std::size_t j = textSize + 1; j-- > 0;) {
+            const detail::GlobToken& token = tokens[i];
+            bool matched = false;
+            switch (token.kind) {
+            case detail::GlobToken::Kind::Literal:
+                matched = j < textSize && normalizedText[j] == token.literal &&
+                          cell(i + 1, j + 1) != 0;
+                break;
+            case detail::GlobToken::Kind::AnyChar:
+                matched = j < textSize && normalizedText[j] != '/' &&
+                          cell(i + 1, j + 1) != 0;
+                break;
+            case detail::GlobToken::Kind::Star:
+                matched = cell(i + 1, j) != 0 ||
+                          (j < textSize && normalizedText[j] != '/' &&
+                           cell(i, j + 1) != 0);
+                break;
+            case detail::GlobToken::Kind::DoubleStar:
+                matched = cell(i + 1, j) != 0 || (j < textSize && cell(i, j + 1) != 0);
+                break;
+            case detail::GlobToken::Kind::DoubleStarSlash: {
+                matched = cell(i + 1, j) != 0;
+                if (!matched) {
+                    std::size_t slash = normalizedText.find('/', j);
+                    while (slash != std::string::npos) {
+                        if (cell(i, slash + 1) != 0) {
+                            matched = true;
+                            break;
+                        }
+                        slash = normalizedText.find('/', slash + 1);
+                    }
+                }
+                break;
+            }
+            case detail::GlobToken::Kind::Class:
+                matched = j < textSize && normalizedText[j] != '/' &&
+                          detail::globClassMatches(token, normalizedText[j]) &&
+                          cell(i + 1, j + 1) != 0;
+                break;
+            }
+            cell(i, j) = matched ? 1 : 0;
+        }
+    }
+    return cell(0, 0) != 0;
+}
 
 inline std::string Path::detailNormalize(const std::string& raw) {
     return detail::normalizeRaw(raw);
@@ -447,6 +644,10 @@ inline Path Path::lexicallyNormal() const {
     }
     parts.parts = std::move(stack);
     return Path(detail::buildPath(parts));
+}
+
+inline bool Path::matches(StringView pattern) const {
+    return globMatch(pattern, StringView(m_path));
 }
 
 } // namespace fs

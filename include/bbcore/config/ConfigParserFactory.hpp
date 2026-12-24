@@ -11,6 +11,7 @@
 #include "bbcore/config/ConfigTypes.hpp"
 #include "bbcore/config/detail/ConfigParser.hpp"
 #include "bbcore/config/detail/IniConfig.hpp"
+#include "bbcore/config/detail/TomlConfig.hpp"
 
 // Pull in the built-in implementations that are enabled for this build.
 // Downstream projects that only use their own IConfig can leave both macros
@@ -32,19 +33,35 @@ namespace detail {
 // depending on static-initialization order, and keeps a static-linked backend
 // translation unit from being discarded by the linker.
 inline bool registerBuiltinConfigs() {
-    // INI has no third-party dependency, so it is always available.
-    ConfigRegistry::registerConfig("ini", []() {
-        return std::unique_ptr<IConfig>(new IniConfig());
-    });
+    // INI and TOML have no third-party dependency, so they are always available.
+    // Register only names that are still free: a downstream BB_CONFIG_REGISTER
+    // of the same name must not be silently replaced by a built-in backend.
+    // The has()/registerConfig() pair is not atomic, so this guarantee holds
+    // for the usual static-initialization ordering, not for concurrent
+    // registration racing with the first create() call.
+    if (!ConfigRegistry::has("ini")) {
+        ConfigRegistry::registerConfig("ini", []() {
+            return std::unique_ptr<IConfig>(new IniConfig());
+        });
+    }
+    if (!ConfigRegistry::has("toml")) {
+        ConfigRegistry::registerConfig("toml", []() {
+            return std::unique_ptr<IConfig>(new TomlConfig());
+        });
+    }
 #if defined(BB_CONFIG_JSONCPP)
-    ConfigRegistry::registerConfig("json", []() {
-        return std::unique_ptr<IConfig>(new JsonConfig());
-    });
+    if (!ConfigRegistry::has("json")) {
+        ConfigRegistry::registerConfig("json", []() {
+            return std::unique_ptr<IConfig>(new JsonConfig());
+        });
+    }
 #endif
 #if defined(BB_CONFIG_YAMLCPP)
-    ConfigRegistry::registerConfig("yaml", []() {
-        return std::unique_ptr<IConfig>(new YamlConfig());
-    });
+    if (!ConfigRegistry::has("yaml")) {
+        ConfigRegistry::registerConfig("yaml", []() {
+            return std::unique_ptr<IConfig>(new YamlConfig());
+        });
+    }
 #endif
     return true;
 }

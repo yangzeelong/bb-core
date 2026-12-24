@@ -11,49 +11,63 @@
 类别放在子目录，组件覆盖七组：
 
 - `stdx/`：Rust 风格的基础类型与 std 扩展——`Any`、`Optional`、`ViewPtr`、`StringView`、
-  `Span`、`FunctionRef`、`Variant`、
+  `Span`、`FunctionRef`、`Variant`、`Either`、`Bits`（rotl/rotr/popcount/byteSwap）、`Weak`（weak_ptr 视图）、
   `Result`、`Unit`、`Cow`、`OnceCell`/`Lazy`、`Cell`/`RefCell`、`BitFlags`、`NonZero`、`SharedStr`、`ScopedGuard`。
-- `collections/`：通用容器——`Bytes`/`BytesMut`、`SmallVec`、`IndexMap`、`SlotMap`、`BitSet`。
+- `collections/`：通用容器——`Bytes`/`BytesMut`、`SmallVec`、`IndexMap`、`SlotMap`、`BitSet`、
+  `HashMap`/`HashSet`（开放寻址 + 线性探测）、`LruCache`、`Arena`（分块 bump allocator）。
+- `common/`：零依赖工具——`StringUtils`（大小写/trim/split/join/replaceAll/parseBool/parseFloat/IntegerParser）、
+  `Env`、`MacroExpand`、`Random`、`StringBuilder`、`Time`（时钟/时间戳/Stopwatch/ISO-8601）。
 - `concurrency/`：并发原语——阻塞式并发队列 `ConcurrentQueue`、无锁单生产者单消费者
   环形队列 `SpscQueue`、无锁多生产者单消费者队列 `MpscQueue`、`AtomicSharedPtr`、
   `Thread`/`ScopedThread`、数据绑定锁 `Mutex<T>`/`RwLock<T>`、协作取消 `StopSource`/`StopToken`/`StopCallback`、
-  同步原语 `Latch`/`Barrier`/`CountingSemaphore`。
+  同步原语 `Latch`/`Barrier`/`CountingSemaphore`/`CondVar`、工作线程池 `ThreadPool`、MPMC 通道 `Channel<T>`。
 - `cli/`：**命令行解析**——`CommandParser` / `CommandOption<T>` / `CommandFlag`，
   同时提供 Python argparse 风格的 `addArgument` / `parseArgs` / `CommandArgs`；
-  值转换走 `CommandValue<T>` 特化（整数、浮点、bool、string、vector，以及自定义类型）。
+  值转换走 `CommandValue<T>` 特化（整数、浮点、bool、string、vector，以及自定义类型）；
+  支持 git 风格子命令 `addSubcommand`、参数分组 `addArgumentGroup` / 互斥组
+  `addMutuallyExclusiveGroup`（可 `required()`）、`.env()` / `.configKey()` 回退
+  （优先级 CLI > env > config > 默认值，`setConfigLookup` 注入配置源）以及
+  `completionScript`（bash/zsh/fish 补全脚本）。
 - `encoding/`：**二进制编解码与哈希**——`ByteReader`/`ByteWriter`（显式大小端、LEB128/ZigZag Varint，
-  对接 `Bytes`/`BytesMut`）、`Base64`（标准/URL-safe）、`Hex`、`fnv1a32`/`fnv1a64`、`crc32`、`hashCombine`。
+  对接 `Bytes`/`BytesMut`）、`Base64`（标准/URL-safe）、`Hex`、`BitReader`/`BitWriter`（MSB-first 位读写）、
+  `urlEncode`/`urlDecode`/`formEncode`/`formDecode`/`parseQuery`、`Utf8`（校验与 codepoint 编解码）、
+  `fnv1a32`/`fnv1a64`、`crc32`、`crc32c`、`xxHash32`/`xxHash64`、`hashCombine`。
 - `fs/`：**跨平台路径与文件系统**——`Path`（纯字符串、pathlib 风格：`/` 与 `\`、盘符、UNC、
   `join`/`parent`/`parents`/`stem`/`suffix`/`suffixes`/`withName`/`withSuffix`/`lexicallyNormal`、
-  `asPosix`/`string`）与 `FileSystem`（统一返回 `Result<T, std::string>` / `Result<Unit, std::string>`
-  的文件/目录读写、创建、删除、复制、重命名、列目录、当前/临时目录；Windows 内部 UTF-8↔UTF-16
-  调宽字符 API，不引入 `<windows.h>`，不泄漏 Win32 宏）。
-- `config/`：**配置解析**——`ConfigParserFactory::create(ConfigType::Json/Yaml/Ini)`，jsoncpp /
-  yaml-cpp 双实现可同时编入，INI 实现零依赖、始终内置；实现走 `IConfig` 接口 + `BB_CONFIG_REGISTER`
-  注册宏，下游可注册自定义实现（`ConfigParserFactory::create("toml")`）；`ConfigValue<T>` 特化，
+  `asPosix`/`string`、`matches`/`globMatch` 通配）、`FileSystem`（统一返回
+  `Result<T, std::string>` / `Result<Unit, std::string>` 的文件/目录读写、创建、删除、复制、重命名、
+  列目录、当前/临时目录、`metadata` 含 mtime/isSymlink；Windows 内部 UTF-8↔UTF-16 调宽字符 API，
+  不引入 `<windows.h>`，不泄漏 Win32 宏）、`File`（RAII 句柄：read/write/writeAll/readAll/flush/seek/size/close）、
+  `TempDir`/`TempFile`（唯一命名临时目录/文件，析构清理）。
+- `config/`：**配置解析**——`ConfigParserFactory::create(ConfigType::Json/Yaml/Ini/Toml)`，jsoncpp /
+  yaml-cpp 双实现可同时编入，INI 与 TOML 实现零依赖、始终内置；实现走 `IConfig` 接口 + `BB_CONFIG_REGISTER`
+  注册宏，下游可注册自定义实现（`ConfigParserFactory::create("myformat")`）；`ConfigValue<T>` 特化，
   支持嵌套路径、`get<T>(key, index)` 取数组元素、`BB_CONFIG_SERDE` 结构体解析
-  （字段默认必选，`BB_OPT` 标记可选）、环境变量优先、写回。
+  （字段默认必选，`BB_OPT` 标记可选）、环境变量优先、写回；`ConfigFile` 提供
+  `reloadIfChanged()` 热重载（内容变化且解析成功才原子替换，失败保留旧配置），
+  `ConfigCli.hpp` 的 `bindConfig`/`makeConfigLookup` 把配置接到 CLI 的 `configKey` 回退。
 
-**它不依赖任何框架运行时**：没有 pipeline、没有执行器、没有调度——每个组件都能
+**它不依赖任何框架运行时**：没有 pipeline、没有阶段调度框架——每个组件都能
 独立使用，全部行为（拷贝、进出队、阻塞、唤醒）可以在单测、CI、甚至没装任何
 框架的机器上验证。
 
 测试代码统一放在 `tests/` 下（按组件分组），`*Test.cpp` 后缀自动归入 `bb-core-tests`；
-`tests/config/` 例外，走独立的 `bb-core-config-tests-*` target（json/yaml 需要可选后端，INI 走 `bb-core-config-tests-ini`）。
+`tests/config/` 例外，走独立的 `bb-core-config-tests-*` target（json/yaml 需要可选后端，
+`bb-core-config-tests-toml` 覆盖 TOML + ConfigFile/ConfigCli，INI 走 `bb-core-config-tests-ini`）。
 第三方依赖：googletest（单测）、google benchmark（基准），以及可选的 jsoncpp /
 yaml-cpp（`config/` 后端），都通过 `cmake/3rdparty/*.cmake` 的 FetchContent 引入。
 
 | 路径 | 作用 |
 | --- | --- |
-| `include/bbcore/stdx/` | Rust 风格基础类型 / std 扩展（Any、Optional、ViewPtr、StringView、Span、FunctionRef、Variant、Result、Unit、Cow、OnceCell、Cell、RefCell、BitFlags、NonZero、SharedStr、ScopedGuard） |
-| `include/bbcore/common/` | 通用工具（StringUtils：toLower/trim/IntegerParser；Env：getEnv；MacroExpand：BB_PASTE 最多 32 参数） |
-| `include/bbcore/collections/` | 通用容器（Bytes、SmallVec、IndexMap、SlotMap、BitSet） |
-| `include/bbcore/concurrency/` | 并发原语（ConcurrentQueue、SpscQueue、MpscQueue、AtomicSharedPtr、Thread/ScopedThread、Mutex/RwLock、StopToken、Latch/Barrier/CountingSemaphore） |
-| `include/bbcore/cli/` | 命令行解析（CommandParser、CommandOption&lt;T&gt;、CommandFlag、CommandValue&lt;T&gt;） |
-| `include/bbcore/encoding/` | 二进制编解码与哈希（BinaryCodec、Base64、Hex、Hash） |
-| `include/bbcore/fs/` | 跨平台路径与文件系统（Path、FileSystem） |
-| `include/bbcore/config/` | 配置解析（ConfigParserFactory、IConfig、ConfigRegistry、ConfigSerde、ConfigTypes、ConfigValue、detail/ConfigParser、detail/KeyPath、detail/JsonConfig、detail/YamlConfig、detail/IniConfig） |
-| `tests/` | 单测（按组件分组：stdx/collections/concurrency/cli/encoding/fs 自动编译进 `bb-core-tests`；config 走独立 target `bb-core-config-tests-custom/ini/json/yaml`） |
+| `include/bbcore/stdx/` | Rust 风格基础类型 / std 扩展（Any、Optional、ViewPtr、StringView、Span、FunctionRef、Variant、Either、Bits、Weak、Result、Unit、Cow、OnceCell、Cell、RefCell、BitFlags、NonZero、SharedStr、ScopedGuard） |
+| `include/bbcore/common/` | 通用工具（StringUtils：大小写/trim/split/join/parseBool/parseFloat/IntegerParser；Env：getEnv；MacroExpand：BB_PASTE 最多 32 参数；Random、StringBuilder、Time） |
+| `include/bbcore/collections/` | 通用容器（Bytes、SmallVec、IndexMap、SlotMap、BitSet、HashMap、HashSet、LruCache、Arena） |
+| `include/bbcore/concurrency/` | 并发原语（ConcurrentQueue、SpscQueue、MpscQueue、AtomicSharedPtr、Thread/ScopedThread、ThreadPool、Channel、CondVar、Mutex/RwLock、StopToken、Latch/Barrier/CountingSemaphore） |
+| `include/bbcore/cli/` | 命令行解析（CommandParser、CommandOption&lt;T&gt;、CommandFlag、CommandValue&lt;T&gt;、CommandGroup、子命令、env/config 回退、shell 补全） |
+| `include/bbcore/encoding/` | 二进制编解码与哈希（BinaryCodec、Base64、Hex、Hash、BitStream、Url、Utf8） |
+| `include/bbcore/fs/` | 跨平台路径与文件系统（Path 含 glob、FileSystem 含 FileMetadata、File、TempDir） |
+| `include/bbcore/config/` | 配置解析（ConfigParserFactory、IConfig、ConfigRegistry、ConfigSerde、ConfigTypes、ConfigValue、ConfigFile、ConfigCli、detail/ConfigParser、detail/KeyPath、detail/JsonConfig、detail/YamlConfig、detail/IniConfig、detail/TomlConfig） |
+| `tests/` | 单测（按组件分组：stdx/common/collections/concurrency/cli/encoding/fs 自动编译进 `bb-core-tests`；config 走独立 target `bb-core-config-tests-custom/ini/toml/json/yaml/both`） |
 | `benchmarks/` | Google Benchmark（同样按组件分组）+ `benchmark_main.cpp` |
 | `examples/consumer/` | 独立下游工程：`find_package(bb-core CONFIG)`，只对着 `cmake --install` 的前缀构建，不进入本树 |
 | `cmake/` | `include.cmake`、`Utils.cmake`、`Summary.cmake`、`3rdparty/*.cmake`、`bb-coreConfig.cmake.in` |
@@ -65,6 +79,8 @@ yaml-cpp（`config/` 后端），都通过 `cmake/3rdparty/*.cmake` 的 FetchCon
 | --- | --- |
 | Any / Optional / ViewPtr / StringView | `include/bbcore/stdx/Any.hpp`、`include/bbcore/stdx/Optional.hpp`、`include/bbcore/stdx/ViewPtr.hpp`、`include/bbcore/stdx/StringView.hpp` |
 | Span / FunctionRef / Variant | `include/bbcore/stdx/Span.hpp`、`include/bbcore/stdx/FunctionRef.hpp`、`include/bbcore/stdx/Variant.hpp` |
+| Either<L,R> / 位运算 / Weak | `include/bbcore/stdx/Either.hpp`、`include/bbcore/stdx/Bits.hpp`、`include/bbcore/stdx/Weak.hpp` |
+| Random / StringBuilder / Time | `include/bbcore/common/Random.hpp`、`include/bbcore/common/StringBuilder.hpp`、`include/bbcore/common/Time.hpp` |
 | Result / Unit / Config（Rust 风格） | `include/bbcore/stdx/Result.hpp`、`include/bbcore/stdx/Unit.hpp`、`include/bbcore/CompilerFeatures.hpp` |
 | ScopedGuard / OnScopeExit | `include/bbcore/stdx/ScopedGuard.hpp` |
 | Cow（Borrowed/Owned） | `include/bbcore/stdx/Cow.hpp` |
@@ -79,16 +95,23 @@ yaml-cpp（`config/` 后端），都通过 `cmake/3rdparty/*.cmake` 的 FetchCon
 | IndexMap | `include/bbcore/collections/IndexMap.hpp` |
 | SlotMap | `include/bbcore/collections/SlotMap.hpp` |
 | BitSet（动态位集） | `include/bbcore/collections/BitSet.hpp` |
-| 命令行解析 | `include/bbcore/cli/CommandParser.hpp` |
+| HashMap / HashSet / LruCache / Arena | `include/bbcore/collections/HashMap.hpp`、`HashSet.hpp`、`LruCache.hpp`、`Arena.hpp` |
+| 命令行解析（含子命令/分组/回退/补全） | `include/bbcore/cli/CommandParser.hpp` |
 | 二进制编解码与哈希 | `include/bbcore/encoding/BinaryCodec.hpp`、`Base64.hpp`、`Hex.hpp`、`Hash.hpp` |
-| 跨平台路径与文件系统 | `include/bbcore/fs/Path.hpp`、`include/bbcore/fs/FileSystem.hpp` |
-| 配置解析 | `include/bbcore/config/ConfigParserFactory.hpp`（对外入口）+ `IConfig.hpp`（配置接口）+ `ConfigRegistry.hpp`（注册表/宏）+ `ConfigSerde.hpp`（结构体注册宏）+ `ConfigTypes.hpp` / `ConfigValue.hpp` + `detail/ConfigParser.hpp`（内部 facade）/ `detail/KeyPath.hpp` / `detail/JsonConfig.hpp` / `detail/YamlConfig.hpp` / `detail/IniConfig.hpp` |
+| 位流 / URL 百分号编码与查询串 / UTF-8 | `include/bbcore/encoding/BitStream.hpp`、`Url.hpp`、`Utf8.hpp` |
+| 跨平台路径与文件系统（含 glob 通配） | `include/bbcore/fs/Path.hpp`、`include/bbcore/fs/FileSystem.hpp` |
+| File 句柄 / 临时目录与文件 | `include/bbcore/fs/File.hpp`、`include/bbcore/fs/TempDir.hpp` |
+| 配置解析 | `include/bbcore/config/ConfigParserFactory.hpp`（对外入口）+ `IConfig.hpp`（配置接口）+ `ConfigRegistry.hpp`（注册表/宏）+ `ConfigSerde.hpp`（结构体注册宏）+ `ConfigTypes.hpp` / `ConfigValue.hpp` + `detail/ConfigParser.hpp`（内部 facade）/ `detail/KeyPath.hpp` / `detail/JsonConfig.hpp` / `detail/YamlConfig.hpp` / `detail/IniConfig.hpp` / `detail/TomlConfig.hpp` / `detail/FileIo.hpp`（UTF-8 路径文件读写） |
+| 配置热重载 / CLI 配置绑定 | `include/bbcore/config/ConfigFile.hpp`、`include/bbcore/config/ConfigCli.hpp` |
 | 并发队列 / 无锁 SPSC 环形队列 | `include/bbcore/concurrency/ConcurrentQueue.hpp` / `SpscQueue.hpp` |
 | 无锁 MPSC 环形队列 | `include/bbcore/concurrency/MpscQueue.hpp` |
 | Thread / ScopedThread（RAII 线程） | `include/bbcore/concurrency/Thread.hpp` |
 | Mutex / RwLock（Rust 风格数据绑定锁） | `include/bbcore/concurrency/Mutex.hpp`、`include/bbcore/concurrency/RwLock.hpp` |
 | StopSource / StopToken / StopCallback | `include/bbcore/concurrency/StopToken.hpp` |
 | Latch / Barrier / CountingSemaphore | `include/bbcore/concurrency/Sync.hpp` |
+| CondVar（条件变量，支持谓词/超时/StopToken） | `include/bbcore/concurrency/CondVar.hpp` |
+| ThreadPool（固定工作线程池，submit 返回 future） | `include/bbcore/concurrency/ThreadPool.hpp` |
+| Channel&lt;T&gt;（有界/无界 MPMC 通道，支持 close 与超时） | `include/bbcore/concurrency/Channel.hpp` |
 | 发布规则（包导出 / target 拆分） | 根 `CMakeLists.txt` 的 `bb_core_add_component` 与 install 部分 + `cmake/bb-coreConfig.cmake.in` |
 | 单测 | `tests/**/*Test.cpp`（按组件分组，任何 `*Test.cpp` 都会被自动编译进 `bb-core-tests`） |
 | 基准 | `benchmarks/**/Benchmark*.cpp` |
@@ -121,8 +144,8 @@ cmake --build build --parallel 16
 
 `config/` 默认不参与构建；需要时加 `-DWITH_CONFIG=ON`，内置后端再选
 `-DWITH_CONFIG_JSONCPP=ON` 或 `-DWITH_CONFIG_YAMLCPP=ON`（只用自定义实现时
-两个都不选）。INI 实现零依赖、始终内置，`-DWITH_CONFIG=ON` 即可用
-`ConfigType::Ini`。依赖通过 `cmake/3rdparty/jsoncpp.cmake` / `yamlcpp.cmake` 的
+两个都不选）。INI 与 TOML 实现零依赖、始终内置，`-DWITH_CONFIG=ON` 即可用
+`ConfigType::Ini` 与 `ConfigType::Toml`。依赖通过 `cmake/3rdparty/jsoncpp.cmake` / `yamlcpp.cmake` 的
 FetchContent 拉取（jsoncpp 1.9.5 / yaml-cpp 0.8.0）。
 
 `bb-core-tests`、`bb-core-benchmarks` 这些 first-party 目标
@@ -150,12 +173,13 @@ FetchContent 拉取（jsoncpp 1.9.5 / yaml-cpp 0.8.0）。
 | `bb-core-cli` | `BB::Core::cli` | `cli/*.hpp` | `stdx` |
 | `bb-core-encoding` | `BB::Core::encoding` | `encoding/*.hpp` | `stdx` + `collections` |
 | `bb-core-fs` | `BB::Core::fs` | `fs/*.hpp` | `stdx` + `collections` |
-| `bb-core-config` | `BB::Core::config` | `config/*.hpp` | `stdx` + `common` + jsoncpp / yaml-cpp |
+| `bb-core-config` | `BB::Core::config` | `config/*.hpp` | `stdx` + `common` + `cli` + jsoncpp / yaml-cpp |
 | `bb-core` | `BB::Core` | 聚合（不含 config） | 上面七个 |
 
 - `CompilerFeatures.hpp` 归 `stdx`；`common` 是零依赖工具层；`collections`/`concurrency`/`cli`
   都依赖 `stdx`（SlotMap、队列用 `Optional`，CLI 用 `Any`/`Result`/`Config`）；
-  `encoding`/`fs` 依赖 `stdx` + `collections`（`Bytes`/`BytesMut`），`config` 依赖 `stdx` + `common`。
+  `encoding`/`fs` 依赖 `stdx` + `collections`（`Bytes`/`BytesMut`），`config` 依赖
+  `stdx` + `common` + `cli`（`ConfigCli.hpp` 适配 `CommandParser::ConfigLookup`）。
 - `bb-core-tests`、`bb-core-benchmarks` 直接链接功能 target，不链聚合
   target——这样 include 路径或依赖漏了会在构建期暴露。
 - 新增组件时：`bb_core_add_component(<name>)` → 按真实 include 关系补
@@ -200,7 +224,8 @@ mismatch detected for 'RuntimeLibrary'`。根 `CMakeLists.txt` 给 `WIN32 + Clan
 
 CI 在 Ubuntu + clang 上跑两个 sanitizer job：ASan+UBSan 跑全部单测，TSan 只跑并发用例
 （`ConcurrentQueueTest`、`SpscQueueTest`、`MpscQueueTest`、
-`ThreadTest`、`ScopedThreadTest`、`AtomicSharedPtrTest`、`MutexTest`、`RwLockTest`、`StopTokenTest`、`SyncTest`）。本地复现：
+`ThreadTest`、`ScopedThreadTest`、`ThreadPoolTest`、`ChannelTest`、`CondVarTest`、
+`AtomicSharedPtrTest`、`MutexTest`、`RwLockTest`、`StopTokenTest`、`SyncTest`）。本地复现：
 
 ```bash
 cmake -S . -B build-sanitize -G Ninja -DCMAKE_BUILD_TYPE=Debug \
@@ -243,13 +268,22 @@ ctest --test-dir build --output-on-failure
 ./build/benchmarks/bb-core-benchmarks --benchmark_min_time=0.05s   # 联网/离线源码时
 ```
 
-- 当前 suite：`AnyTest`、`OptionalThrowingTest`、`ConcurrentQueueTest`、`SpscQueueTest`、
-  `MpscQueueTest`、`ResultTest`、`UnitTest`、`ScopedGuardTest`、`CowTest`、
-  `OnceCellTest`、`CellTest`、`RefCellTest`、`LazyTest`、`BytesTest`、`BytesMutTest`、`BitFlagsTest`、
-  `NonZeroTest`、`SmallVecTest`、`AtomicSharedPtrTest`、`ThreadTest`、`ScopedThreadTest`、`MutexTest`、`RwLockTest`、`StopTokenTest`、`SyncTest`、`SharedStrTest`、
-  `IndexMapTest`、`SlotMapTest`、`BitSetTest`、`StringViewTest`、`SpanTest`、`FunctionRefTest`、`VariantTest`、
-  `CommandParserTest`、`CommandValueTest`、`CommandArgsTest`、`BinaryCodecTest`、`Base64HexTest`、`HashTest`、`PathTest`、`FileSystemTest`、`ConfigParserTest`、
-  `ConfigValueTest`、`ConfigSerdeTest`、`IniConfigTest`。
+- 当前 suite：`AnyTest`、`OptionalThrowingTest`、`ResultTest`、`UnitTest`、
+  `ScopedGuardTest`、`CowTest`、`OnceCellTest`、`CellTest`、`RefCellTest`、`LazyTest`、
+  `BitFlagsTest`、`NonZeroTest`、`SharedStrTest`、`StringViewTest`、`SpanTest`、
+  `FunctionRefTest`、`VariantTest`、`EitherTest`、`BitsTest`、`WeakTest`、
+  `RandomTest`、`StringBuilderTest`、`StringUtilsTest`、`TimeTest`、
+  `BytesTest`、`BytesMutTest`、`SmallVecTest`、`IndexMapTest`、`SlotMapTest`、
+  `BitSetTest`、`HashMapTest`、`HashSetTest`、`LruCacheTest`、`ArenaTest`、
+  `ConcurrentQueueTest`、`SpscQueueTest`、`MpscQueueTest`、`AtomicSharedPtrTest`、
+  `ThreadTest`、`ScopedThreadTest`、`ThreadPoolTest`、`ChannelTest`、`CondVarTest`、
+  `MutexTest`、`RwLockTest`、`StopTokenTest`、`SyncTest`、
+  `CommandParserTest`、`CommandValueTest`、`CommandArgsTest`、`SubcommandTest`、
+  `CommandGroupsTest`、`CommandFallbackTest`、`CommandCompletionTest`、`CommandRobustnessTest`、
+  `BinaryCodecTest`、`Base64HexTest`、`HashTest`、`BitStreamTest`、`UrlTest`、`Utf8Test`、
+  `PathTest`、`FileSystemTest`、`FileTest`、`TempDirTest`、
+  `ConfigParserTest`、`ConfigValueTest`、`ConfigSerdeTest`、`IniConfigTest`、
+  `TomlConfigTest`、`TomlConfigWriteTest`、`ConfigFileTest`、`ConfigCliTest`。
 - 改头（解析、队列、唤醒）**必须**跑测试；不要为了变绿去改测试语义，
   要么修实现，要么先说明测试断言本身错了。
 - 基准冒烟（CI 同款）：
