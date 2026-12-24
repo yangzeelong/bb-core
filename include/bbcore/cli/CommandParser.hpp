@@ -309,6 +309,12 @@ public:
     bool isPositional() const noexcept { return m_positional; }
     bool isRequired() const noexcept { return m_required; }
     bool isSet() const noexcept { return m_set; }
+    // Value of a flag option; non-flag options have no boolean value.
+    virtual bool flagValue() const noexcept { return false; }
+    // Whether the option counts as "chosen" for group constraints. A flag that
+    // was set to false (e.g. by an env/config fallback) is set but not
+    // selected, so it must not trip a mutually exclusive group.
+    bool isSelected() const noexcept { return m_isFlag ? (m_set && flagValue()) : m_set; }
 
     void markPositional() noexcept { m_positional = true; }
     void setRequired(bool required) noexcept { m_required = required; }
@@ -341,6 +347,8 @@ public:
         : CommandOptionBase(std::move(optionName), shortName, std::move(optionHelp), true) {}
 
     bool value() const noexcept { return m_value; }
+
+    bool flagValue() const noexcept override { return m_value; }
 
     bool assign(const std::string&, std::string& error) override {
         error = "flag '--" + m_name + "' does not take a value";
@@ -1415,7 +1423,7 @@ private:
             }
             std::vector<std::string> selected;
             for (detail::CommandOptionBase* member : group->members()) {
-                if (member->isSet()) {
+                if (member->isSelected()) {
                     selected.push_back("--" + member->name());
                 }
             }

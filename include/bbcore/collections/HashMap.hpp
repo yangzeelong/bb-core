@@ -263,7 +263,9 @@ public:
     const_iterator cbegin() const noexcept { return begin(); }
     const_iterator cend() const noexcept { return end(); }
 
-    void swap(HashMap& other) noexcept {
+    // Not noexcept: the stored hasher/equality objects are swapped through
+    // ADL, and a user-provided swap may throw.
+    void swap(HashMap& other) {
         using std::swap;
         swap(m_slots, other.m_slots);
         swap(m_capacity, other.m_capacity);

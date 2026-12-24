@@ -70,6 +70,26 @@ inline std::string makeError(const char* operation, const Path& path,
 // deliberately do not include <windows.h> in a public header, so no Win32
 // macros (min/max, DELETE, ERROR, CreateDirectory, ...) leak into consumers.
 namespace win32 {
+struct FILETIME {
+    unsigned long dwLowDateTime;
+    unsigned long dwHighDateTime;
+};
+
+// Layout mirrors the Win32 WIN32_FIND_DATAW (MAX_PATH is 260, the alternate
+// name buffer is 14 wide characters).
+struct WIN32_FIND_DATAW {
+    unsigned long dwFileAttributes;
+    FILETIME ftCreationTime;
+    FILETIME ftLastAccessTime;
+    FILETIME ftLastWriteTime;
+    unsigned long nFileSizeHigh;
+    unsigned long nFileSizeLow;
+    unsigned long dwReserved0;
+    unsigned long dwReserved1;
+    wchar_t cFileName[260];
+    wchar_t cAlternateFileName[14];
+};
+
 extern "C" __declspec(dllimport) int __stdcall MultiByteToWideChar(
     unsigned int codePage, unsigned long flags, const char* multiByteStr,
     int multiByteLen, wchar_t* wideCharStr, int wideCharLen);
@@ -81,11 +101,28 @@ extern "C" __declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableW
     const wchar_t* name, wchar_t* buffer, unsigned long size);
 extern "C" __declspec(dllimport) unsigned long __stdcall GetFileAttributesW(
     const wchar_t* fileName);
+extern "C" __declspec(dllimport) void* __stdcall FindFirstFileW(
+    const wchar_t* fileName, WIN32_FIND_DATAW* findFileData);
+extern "C" __declspec(dllimport) int __stdcall FindClose(void* findFile);
 extern "C" __declspec(dllimport) unsigned long __stdcall GetLastError();
 extern "C" __declspec(dllimport) int __stdcall MoveFileExW(
     const wchar_t* existingFileName, const wchar_t* newFileName,
     unsigned long flags);
 } // namespace win32
+
+// INVALID_HANDLE_VALUE is (HANDLE)-1; only ever compared against, never
+// dereferenced.
+inline void* invalidFindHandle() {
+    return reinterpret_cast<void*>(static_cast<std::intptr_t>(-1));
+}
+
+// Reparse tags that denote an actual link. Every other reparse point
+// (OneDrive placeholders, dedup, AppExecLink, ...) is an ordinary entry.
+inline bool isLinkReparseTag(unsigned long tag) {
+    const unsigned long kSymlinkTag = 0xA000000Cul;    // IO_REPARSE_TAG_SYMLINK
+    const unsigned long kMountPointTag = 0xA0000003ul; // IO_REPARSE_TAG_MOUNT_POINT
+    return tag == kSymlinkTag || tag == kMountPointTag;
+}
 
 inline std::string platformErrorText(int errorNumber) {
     if (errorNumber != 0) {
@@ -165,9 +202,30 @@ inline Result<FileStatus, std::string> queryStatus(const Path& path, bool follow
     // FILE_ATTRIBUTE_DIRECTORY. _wstat64 follows reparse points, so these
     // attributes are what let us tell a symlink/junction from its target (and
     // recognize a dangling link at all).
-    const unsigned long attributes = win32::GetFileAttributesW(widePath);
+    //
+    // FindFirstFileW is used instead of GetFileAttributesW because only the
+    // find data carries the reparse tag (dwReserved0). A reparse point is a
+    // link only when that tag is a symlink or a mount point; OneDrive
+    // placeholders, dedup files and friends are plain entries.
+    unsigned long attributes = 0xFFFFFFFFul;
+    bool isSymlinkEntry = false;
+    {
+        win32::WIN32_FIND_DATAW findData;
+        std::memset(&findData, 0, sizeof(findData));
+        void* findHandle = win32::FindFirstFileW(widePath, &findData);
+        if (findHandle != invalidFindHandle()) {
+            attributes = findData.dwFileAttributes;
+            isSymlinkEntry =
+                (attributes & 0x400ul) != 0ul && isLinkReparseTag(findData.dwReserved0);
+            win32::FindClose(findHandle);
+        } else {
+            // FindFirstFileW can fail where GetFileAttributesW still succeeds
+            // (root paths, some virtualized paths). Fall back to attributes
+            // only and treat the entry as a plain file/directory.
+            attributes = win32::GetFileAttributesW(widePath);
+        }
+    }
     const bool hasAttributes = attributes != 0xFFFFFFFFul;
-    const bool isReparse = hasAttributes && (attributes & 0x400ul) != 0ul;
     const bool attributeDirectory = hasAttributes && (attributes & 0x10ul) != 0ul;
 
     struct _stat64 info;
@@ -175,7 +233,7 @@ inline Result<FileStatus, std::string> queryStatus(const Path& path, bool follow
     if (::_wstat64(widePath, &info) != 0) {
         const int errorNumber = errno;
         if (errorNumber == ENOENT || errorNumber == ENOTDIR) {
-            if (!followSymlinks && isReparse) {
+            if (!followSymlinks && isSymlinkEntry) {
                 // lstat semantics for a dangling symlink/junction.
                 FileStatus linkStatus;
                 linkStatus.exists = true;
@@ -200,7 +258,7 @@ inline Result<FileStatus, std::string> queryStatus(const Path& path, bool follow
     status.isDirectory = (mode & static_cast<unsigned int>(_S_IFDIR)) != 0;
     status.size = info.st_size > 0 ? static_cast<std::uint64_t>(info.st_size) : 0u;
     status.modifiedTime = static_cast<std::int64_t>(info.st_mtime);
-    if (isReparse) {
+    if (isSymlinkEntry) {
         status.isSymlink = true;
         if (!followSymlinks) {
             // Describe the reparse point entry itself, not its target.
@@ -964,6 +1022,63 @@ inline Result<Unit, std::string> rename(const Path& from, const Path& to) {
     return detail::renameEntry(from, to);
 }
 
+namespace detail {
+
+// Closes a std::FILE* on scope exit; release() hands ownership back so the
+// caller can inspect the fclose result.
+class FileHandleGuard {
+public:
+    explicit FileHandleGuard(std::FILE* file) noexcept : m_file(file) {}
+
+    ~FileHandleGuard() {
+        if (m_file != nullptr) {
+            std::fclose(m_file);
+        }
+    }
+
+    std::FILE* get() const noexcept { return m_file; }
+
+    std::FILE* release() noexcept {
+        std::FILE* file = m_file;
+        m_file = nullptr;
+        return file;
+    }
+
+private:
+    FileHandleGuard(const FileHandleGuard&);
+    FileHandleGuard& operator=(const FileHandleGuard&);
+
+    std::FILE* m_file;
+};
+
+// Removes a temporary file on scope exit unless dismissed.
+class TempFileGuard {
+public:
+    explicit TempFileGuard(Path path) : m_path(std::move(path)) {}
+
+    ~TempFileGuard() {
+        if (m_active) {
+            try {
+                removeFileEntry(m_path);
+            } catch (...) {
+                // A destructor must not propagate; the leftover temporary is
+                // the same outcome as a crash between write and rename.
+            }
+        }
+    }
+
+    void dismiss() noexcept { m_active = false; }
+
+private:
+    TempFileGuard(const TempFileGuard&);
+    TempFileGuard& operator=(const TempFileGuard&);
+
+    Path m_path;
+    bool m_active = true;
+};
+
+} // namespace detail
+
 inline Result<Unit, std::string> copyFile(const Path& from, const Path& to) {
     if (from.lexicallyNormal() == to.lexicallyNormal()) {
         return Result<Unit, std::string>::Err(
@@ -1006,6 +1121,7 @@ inline Result<Unit, std::string> copyFile(const Path& from, const Path& to) {
     if (input.isErr()) {
         return Result<Unit, std::string>::Err(input.error());
     }
+    detail::FileHandleGuard inputGuard(input.value());
     Path tempPath;
     std::FILE* outputFile = nullptr;
     const std::uint32_t mode = detail::sourceFileMode(from);
@@ -1016,51 +1132,49 @@ inline Result<Unit, std::string> copyFile(const Path& from, const Path& to) {
         const Result<std::FILE*, std::string> created =
             detail::openWriteFileExclusive(tempPath, mode);
         if (created.isErr()) {
-            std::fclose(input.value());
             return Result<Unit, std::string>::Err(created.error());
         }
         outputFile = created.value();
     }
     if (outputFile == nullptr) {
-        std::fclose(input.value());
         return Result<Unit, std::string>::Err(
             detail::makeError("copyFile", to, "cannot create a unique temporary file"));
     }
-    std::FILE* output = outputFile;
+    detail::FileHandleGuard outputGuard(outputFile);
+    detail::TempFileGuard tempGuard(tempPath);
     std::vector<char> buffer(64u * 1024u);
     std::string error;
     for (;;) {
         errno = 0;
-        const std::size_t count = std::fread(buffer.data(), 1, buffer.size(), input.value());
+        const std::size_t count = std::fread(buffer.data(), 1, buffer.size(), inputGuard.get());
         if (count > 0) {
             errno = 0;
-            const std::size_t written = std::fwrite(buffer.data(), 1, count, output);
+            const std::size_t written = std::fwrite(buffer.data(), 1, count, outputGuard.get());
             if (written != count) {
                 error = detail::makeError("copyFile", to, detail::platformErrorText(errno));
                 break;
             }
         }
         if (count < buffer.size()) {
-            if (std::ferror(input.value()) != 0) {
+            if (std::ferror(inputGuard.get()) != 0) {
                 error = detail::makeError("copyFile", from, detail::platformErrorText(errno));
             }
             break;
         }
     }
-    std::fclose(input.value());
+    std::fclose(inputGuard.release());
     errno = 0;
-    if (std::fclose(output) != 0 && error.empty()) {
+    if (std::fclose(outputGuard.release()) != 0 && error.empty()) {
         error = detail::makeError("copyFile", to, detail::platformErrorText(errno));
     }
     if (!error.empty()) {
-        detail::removeFileEntry(tempPath);
         return Result<Unit, std::string>::Err(std::move(error));
     }
     const Result<Unit, std::string> replaced = detail::replaceFileEntry(tempPath, to);
     if (replaced.isErr()) {
-        detail::removeFileEntry(tempPath);
         return Result<Unit, std::string>::Err(replaced.error());
     }
+    tempGuard.dismiss();
     return Result<Unit, std::string>::Ok(Unit{});
 }
 

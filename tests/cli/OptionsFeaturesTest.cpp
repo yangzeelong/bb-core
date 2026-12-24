@@ -103,6 +103,35 @@ TEST(CommandGroupsTest, OptionalMutuallyExclusiveGroupAllowsNone) {
     EXPECT_EQ(only.value().get<std::string>("remote"), "b");
 }
 
+TEST(CommandGroupsTest, EnvFalseFlagDoesNotCountAsSelected) {
+    ScopedEnvVar env("BBCORE_TEST_CLI_JSON", "false");
+    CommandParser parser("tool");
+    CommandParser::CommandGroup& format =
+        parser.addMutuallyExclusiveGroup("format", "choose one output format").required();
+    format.addFlag("--json", "-j").env("BBCORE_TEST_CLI_JSON");
+    format.addFlag("--yaml", "-y");
+
+    // The env fallback sets the flag to false: it is set but not selected, so
+    // it must not conflict with --yaml.
+    const auto yamlOnly = parser.parseArgs(args({"--yaml"}));
+    ASSERT_TRUE(yamlOnly.isOk()) << yamlOnly.error();
+    EXPECT_FALSE(yamlOnly.value().get<bool>("json"));
+    EXPECT_TRUE(yamlOnly.value().get<bool>("yaml"));
+
+    // A false flag does not satisfy a required group either.
+    const auto none = parser.parseArgs(args({}));
+    ASSERT_TRUE(none.isErr());
+    EXPECT_NE(none.error().find("one of --json, --yaml is required"), std::string::npos)
+        << none.error();
+
+    // A true flag plus --yaml is a genuine conflict.
+    env.set("true");
+    const auto both = parser.parseArgs(args({"--yaml"}));
+    ASSERT_TRUE(both.isErr());
+    EXPECT_NE(both.error().find("--json, --yaml"), std::string::npos) << both.error();
+    EXPECT_NE(both.error().find("mutually exclusive"), std::string::npos) << both.error();
+}
+
 TEST(CommandGroupsTest, ArgumentGroupOrganizesHelpAndAllowsMultiple) {
     CommandParser parser("server", "server tool");
     parser.addFlag("--debug", "-d").help("debug mode");
