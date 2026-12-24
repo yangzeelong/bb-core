@@ -11,6 +11,7 @@ add_executable(bb-core-tests gtest_main.cpp ${CUR_TEST_SOURCES})
 bb_core_enable_warnings(bb-core-tests)
 target_link_libraries(bb-core-tests PRIVATE
     bb-core-stdx
+    bb-core-common
     bb-core-collections
     bb-core-concurrency
     bb-core-cli
@@ -37,8 +38,20 @@ if(WITH_CONFIG)
         target_compile_options(bb-core-config-tests-ini PRIVATE /Zc:preprocessor)
     endif()
     target_link_libraries(bb-core-config-tests-ini PRIVATE
-        bb-core-config GTest::gtest)
+        bb-core-config bb-core-fs GTest::gtest)
     add_test(NAME bb-core-config-tests-ini COMMAND bb-core-config-tests-ini)
+
+    # TOML is built in as well and has no third-party dependency.
+    add_executable(bb-core-config-tests-toml
+        config/TomlConfigTest.cpp config/ConfigExtrasTest.cpp gtest_main.cpp)
+    bb_core_enable_warnings(bb-core-config-tests-toml)
+    if(MSVC)
+        # BB_CONFIG_SERDE relies on the conforming preprocessor.
+        target_compile_options(bb-core-config-tests-toml PRIVATE /Zc:preprocessor)
+    endif()
+    target_link_libraries(bb-core-config-tests-toml PRIVATE
+        bb-core-config bb-core-fs GTest::gtest)
+    add_test(NAME bb-core-config-tests-toml COMMAND bb-core-config-tests-toml)
 endif()
 
 set(CONFIG_TEST_SOURCES

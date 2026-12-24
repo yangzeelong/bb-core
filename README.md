@@ -69,6 +69,31 @@ flat (`bbcore::`) and every header is included individually.
     `std::variant<Ts...>`: unique alternative types, `Monostate`, `InPlaceTypeT` /
     `InPlaceIndexT`, `holdsAlternative` / `get` / `getIf`, `visit`, and
     `makeOverloaded` for multi-lambda visitation.
+*   **Two-alternative sum type** — `Either<L, R>` holds a `Left` or a `Right`
+    value (`isLeft` / `isRight`, `leftValue` / `rightValue`, `match` for
+    handlers, copy/move/exception-safe; wrong-side access throws
+    `BadEitherAccess`).
+*   **Bit-level helpers** — `rotl`, `rotr`, `popcount` and `byteSwap` for
+    unsigned integers up to 64 bits, with shift counts taken modulo the width
+    and no signed overflow.
+*   **Weak view** — `Weak<T>` wraps `std::weak_ptr<T>` (construct from or assign
+    a `std::shared_ptr<T>`, `lock()`, `expired()`, `useCount()`, `reset()`).
+
+### `common/` — shared helpers
+
+*   **String utilities** — `StringUtils.hpp` provides `toLower` / `toUpper`,
+    `trim` / `trimStart` / `trimEnd`, `startsWith` / `endsWith` / `contains`,
+    `replaceAll`, `split`, `join`, `parseBool`, `parseFloat`, `floatToText`
+    and `IntegerParser<T>`. `parseFloat` and `IntegerParser` reject surrounding
+    whitespace, so call `trim()` first when it is acceptable.
+*   **Environment & macros** — `Env.hpp` (`getEnv`), `MacroExpand.hpp`
+    (`BB_PASTE` up to 32 arguments).
+*   **Random & time** — `Random` (seeded `std::mt19937_64` wrapper with
+    uniform integers, doubles, booleans, byte filling and shuffling);
+    `Time.hpp` (`steadyNow` / `systemNow`, `unixMillis` / `unixSeconds`,
+    `monotonicNanos` / `monotonicMillis`, `Stopwatch`, ISO-8601 formatting).
+*   **String builder** — `StringBuilder` chains appends of strings, chars and
+    arithmetic values without pulling in `std::format`.
 
 ### `collections/` — general-purpose containers
 
@@ -83,6 +108,15 @@ flat (`bbcore::`) and every header is included individually.
 *   **Growable bitset** — `BitSet` is a dynamically sized bit vector stored in
     64-bit words: `insert` / `remove` / `contains`, automatic growth, `count`,
     `nextSetBit` iteration and bitwise `&`, `|`, `^`, `~` operators.
+*   **Flat hash containers** — `HashMap<K, V>` / `HashSet<K>` use open
+    addressing with linear probing, tombstones and a 0.75 load factor; keys and
+    values live in one contiguous slot array.
+*   **LRU cache** — `LruCache<K, V>` pairs a hash lookup with a recency-ordered
+    list, with `get` / `put`, `contains`, `erase`, `clear` and capacity
+    eviction.
+*   **Arena allocator** — `Arena` bump-allocates from heap blocks in LIFO order,
+    with `allocate(size, alignment)`, `create<T>(args...)` and `reset()` that
+    destroys registered objects in reverse creation order and frees every block.
 
 ### `concurrency/` — queues, threads and shared ownership
 
@@ -113,6 +147,16 @@ flat (`bbcore::`) and every header is included individually.
 *   **Synchronization primitives** — `Latch`, reusable `Barrier<CompletionFn>`,
     and `CountingSemaphore` (with `tryAcquireFor` / `tryAcquireUntil`) backport
     C++20 synchronization primitives on pure C++14 standard library facilities.
+*   **Condition variable** — `CondVar` pairs with `std::mutex` /
+    `std::unique_lock` and adds predicate, `waitFor` / `waitUntil`, and
+    `StopToken`-aware wait overloads (a stop request wakes every waiter).
+*   **Thread pool** — `ThreadPool` owns a fixed set of workers, `submit(fn, args...)`
+    returns `std::future` (task exceptions land in the future), and
+    `shutdown()` / the destructor reject new tasks, drain queued ones and join.
+*   **Channels** — `Channel<T>` is an MPMC FIFO with unbounded (capacity 0) or
+    bounded capacity, blocking / `try` / timed send and recv, and sticky
+    `close()` that wakes blocked senders/receivers while letting receivers drain
+    items queued before the close.
 
 ### `cli/` — command-line parsing
 
@@ -128,6 +172,29 @@ flat (`bbcore::`) and every header is included individually.
     parse your own type.
 *   **Supported syntax** — `--name value`, `--name=value`, `-n value`, `-nvalue`,
     `-n=value`, combined short flags (`-vq`), `--` and an automatic `--help`.
+*   **Subcommands** — `addSubcommand("clone", "clone a repository")` returns a
+    child parser; the first non-option token names the subcommand, its results
+    live in `args.subcommand()` / `args.subArgs()`, and nested subcommands are
+    supported.
+*   **Groups and mutually exclusive groups** — `addArgumentGroup(title, help)`
+    organizes help output; `addMutuallyExclusiveGroup(title, help)` rejects more
+    than one set member and can be marked `.required()`. Members are declared on
+    the group with `addArgument` / `addFlag`. A `CommandParser` is
+    non-copyable and non-movable, and duplicate argument names are rejected.
+*   **Environment and config fallbacks** — `.env("APP_PORT")` and
+    `.configKey("server.port")` (with `setConfigLookup(...)`) fill options not
+    given on the command line; precedence is CLI > env > config > default.
+    `isSet(name)` therefore means "provided by CLI, env or config rather than
+    defaulted". A lookup that reports an error fails the parse instead of
+    silently defaulting. Positional arguments cannot use fallbacks, and a failed
+    builder call rolls the registration back.
+*   **Shell completion** — `completionScript(CompletionShell::Bash|Zsh|Fish)` (or
+    the string overload `"bash"` / `"zsh"` / `"fish"`) generates a completion
+    script covering option/flag names, subcommands and option value guards.
+*   **`--help` short-circuits** — a top-level `--help` wins over anything that
+    follows it, including unknown options, unknown subcommands and surplus
+    positionals. Floating-point values must be finite and inside the target
+    type's range (NaN/Inf/overflow are rejected).
 
 ### `encoding/` — binary codecs and non-cryptographic hashing
 
@@ -138,7 +205,19 @@ flat (`bbcore::`) and every header is included individually.
 *   **Base64 & Hex** — `base64Encode` / `base64Decode` (standard and URL-safe)
     and `hexEncode` / `hexEncodeUpper` / `hexDecode` with strict validation.
 *   **Hashing & checksums** — `fnv1a32`, `fnv1a64`, incremental IEEE 802.3
-    `crc32` / `crc32Update`, and `hashCombine` for composite unordered keys.
+    `crc32` / `crc32Update`, incremental Castagnoli `crc32c` / `crc32cUpdate`,
+    seedable `xxHash32` / `xxHash64` (`xxHash32WithSeed` / `xxHash64WithSeed`),
+    and `hashCombine` for composite unordered keys.
+*   **Bit packing** — `BitWriter` / `BitReader` pack values MSB-first
+    (`writeBits(value, count)` / `readBits(count)` up to 64 bits), with
+    `writeBit` / `readBit`, `alignToByte` and bounds-checked reads.
+*   **Percent-encoding & query strings** — `urlEncode` / `urlDecode` (RFC 3986
+    unreserved set), `formEncode` / `formDecode` (`+` for space), and
+    `parseQuery()` returning ordered `QueryParam` entries (duplicates kept,
+    flags without `=` marked by `hasValue == false`).
+*   **UTF-8** — `isValidUtf8`, `decodeUtf8` / `nextCodepoint` (strict: rejects
+    overlongs, surrogates and values above U+10FFFF), `encodeUtf8` and
+    `appendUtf8`.
 
 ### `fs/` — cross-platform paths and file operations
 
@@ -158,6 +237,18 @@ flat (`bbcore::`) and every header is included individually.
     `std::string` / `StringView`; the Windows implementation converts to UTF-16
     and calls wide CRT/Win32 APIs, without pulling `<windows.h>` or its macros
     into consumers.
+*   **Metadata & glob matching** — `metadata(path)` returns a `FileMetadata`
+    snapshot (`exists`, `isFile`, `isDirectory`, `isSymlink`, `size` and
+    `modifiedTime` in Unix seconds; type/size/time follow symlinks); `Path::matches`
+    and `globMatch` support `*`, `?`, `**`, `**/` and `[...]` classes over
+    `/`-normalized paths.
+*   **File handles** — `File::open(path, FileMode::Read|Write|Append|ReadWrite)`
+    returns a move-only RAII handle with `read`, `write`, `writeAll`, `readAll`,
+    `flush`, `seek` (begin/current/end), `size` and idempotent `close()`.
+*   **Temporary paths** — `TempDir::create(prefix)` / `TempFile::create(prefix, suffix)` create
+    uniquely named entries under `tempDirectoryPath()` with exclusive creation
+    (prefix/suffix are restricted to safe file-name characters) and remove them on
+    destruction (`remove()` reports errors explicitly); both are move-only.
 
 ### `config/` — configuration parsing
 
@@ -171,9 +262,24 @@ flat (`bbcore::`) and every header is included individually.
     and comments are full-line `#` only. Arrays are comma-separated plain text:
     items are trimmed and may not be empty or contain a comma, so quotes are not
     an escape mechanism inside an array.
+*   **TOML implementation** — `ConfigParserFactory::create(ConfigType::Toml)` is
+    also built in with no third-party dependency (tables, arrays, inline tables,
+    basic/literal and multi-line strings, comments, typed scalars).
+*   **Hot reload** — `ConfigFile::open(path, type)` loads a file and exposes its
+    `ConfigParser`; `reloadIfChanged()` re-reads the file and swaps the backend
+    into the existing parser only when content changed and parsed cleanly
+    (errors keep the last good configuration active; `parser()` references stay
+    valid). `reload()` forces a reparse, `valid()` reports moved-from objects,
+    and directory paths / read errors are rejected instead of parsing as empty.
+*   **CLI binding** — `ConfigCli.hpp` provides `bindConfig(cli, config)` /
+    `makeConfigLookup(config)` so CLI options with `.configKey("...")` fall back
+    to the parsed configuration (CLI > env > config > default). Scalar values
+    bind scalar options, arrays bind `std::vector<T>` options, missing keys fall
+    back to the default and other lookup errors fail the parse. Temporaries are
+    rejected at compile time because the lookup holds a reference.
 *   **Custom implementations** — implement `IConfig` and register it under any
-    name with `BB_CONFIG_REGISTER("toml", MyTomlConfig)`, then use
-    `ConfigParserFactory::create("toml")`. No built-in implementation has to be
+    name with `BB_CONFIG_REGISTER("myformat", MyConfig)`, then use
+    `ConfigParserFactory::create("myformat")`. No built-in implementation has to be
     compiled in, so a downstream project can ship its own format without
     pulling in jsoncpp / yaml-cpp.
 *   **Struct parsing** — register a struct with
@@ -230,7 +336,7 @@ the narrowest group you need, or on the umbrella target:
 | `BB::Core::cli` | `cli/*.hpp` | `BB::Core::stdx` |
 | `BB::Core::encoding` | `encoding/*.hpp` | `BB::Core::stdx`, `BB::Core::collections` |
 | `BB::Core::fs` | `fs/*.hpp` | `BB::Core::stdx`, `BB::Core::collections` |
-| `BB::Core::config` | `config/*.hpp` | `BB::Core::stdx`, `BB::Core::common` + jsoncpp / yaml-cpp (INI needs neither) |
+| `BB::Core::config` | `config/*.hpp` | `BB::Core::stdx`, `BB::Core::common`, `BB::Core::cli` + jsoncpp / yaml-cpp (INI and TOML need neither) |
 | `BB::Core` | all of the above except `config` (umbrella) | the group targets |
 
 ```cmake
@@ -248,8 +354,9 @@ the umbrella.
 `config/` is opt-in. Configure with `-DWITH_CONFIG=ON`; add
 `-DWITH_CONFIG_JSONCPP=ON` and/or `-DWITH_CONFIG_YAMLCPP=ON` for the built-in
 implementations (a project that only registers its own `IConfig` needs neither).
-The INI implementation is built in and has no third-party dependency, so
-`ConfigType::Ini` works with just `-DWITH_CONFIG=ON`.
+The INI and TOML implementations are built in and have no third-party
+dependency, so `ConfigType::Ini` / `ConfigType::Toml` work with just
+`-DWITH_CONFIG=ON`.
 The dependencies are fetched with `FetchContent` (`cmake/3rdparty/jsoncpp.cmake`,
 `cmake/3rdparty/yamlcpp.cmake`). `BB::Core` does not link
 `BB::Core::config`, so the umbrella stays dependency-free.
@@ -258,22 +365,22 @@ The installed package ships the config headers but not jsoncpp / yaml-cpp
 themselves, so a downstream project that uses the built-in implementations must
 provide those two libraries (and define `BB_CONFIG_JSONCPP` /
 `BB_CONFIG_YAMLCPP` itself). A project that registers only its own `IConfig`
-needs neither. The INI implementation needs no extra library.
+needs neither. The INI and TOML implementations need no extra library.
 
 ## Repository Layout
 
 | Path | Contents |
 | --- | --- |
-| `include/bbcore/stdx/` | Rust-inspired std extensions: `Any.hpp`, `Optional.hpp`, `Result.hpp`, `Unit.hpp`, `Cow.hpp`, `Cell.hpp`, `OnceCell.hpp`, `BitFlags.hpp`, `NonZero.hpp`, `ScopedGuard.hpp`, `SharedStr.hpp`, `StringView.hpp`, `ViewPtr.hpp`, `Span.hpp`, `FunctionRef.hpp`, `Variant.hpp` |
-| `include/bbcore/common/` | Shared helpers: `StringUtils.hpp` (`toLower`, `trim`, `IntegerParser<T>`), `Env.hpp` (`getEnv`), `MacroExpand.hpp` (`BB_PASTE` up to 32 args) |
-| `include/bbcore/collections/` | General-purpose containers: `Bytes.hpp`, `SmallVec.hpp`, `IndexMap.hpp`, `SlotMap.hpp`, `BitSet.hpp` |
-| `include/bbcore/concurrency/` | Queues, threads and shared ownership: `ConcurrentQueue.hpp`, `SpscQueue.hpp`, `MpscQueue.hpp`, `AtomicSharedPtr.hpp`, `Thread.hpp`, `Mutex.hpp`, `RwLock.hpp`, `StopToken.hpp`, `Sync.hpp` |
-| `include/bbcore/cli/` | Command-line parsing: `CommandParser.hpp` (`CommandParser`, `CommandOption<T>`, `CommandFlag`, `CommandValue<T>`, `CommandArgs`) |
-| `include/bbcore/encoding/` | Binary codecs and hashing: `BinaryCodec.hpp` (`ByteReader`, `ByteWriter`), `Base64.hpp`, `Hex.hpp`, `Hash.hpp` (`fnv1a32`/`fnv1a64`, `crc32`, `hashCombine`) |
-| `include/bbcore/fs/` | Cross-platform paths and file operations: `Path.hpp` (`Path`), `FileSystem.hpp` (filesystem helpers and `Path` convenience methods) |
-| `include/bbcore/config/` | Configuration parsing: `ConfigParserFactory.hpp` (public entry), `IConfig.hpp` (config interface), `ConfigRegistry.hpp` (registry + macro), `ConfigSerde.hpp` (struct registration), `ConfigTypes.hpp`, `ConfigValue.hpp`, `detail/ConfigParser.hpp` (internal facade), `detail/KeyPath.hpp`, `detail/JsonConfig.hpp`, `detail/YamlConfig.hpp`, `detail/IniConfig.hpp` |
+| `include/bbcore/stdx/` | Rust-inspired std extensions: `Any.hpp`, `Optional.hpp`, `Result.hpp`, `Unit.hpp`, `Cow.hpp`, `Cell.hpp`, `OnceCell.hpp`, `BitFlags.hpp`, `NonZero.hpp`, `ScopedGuard.hpp`, `SharedStr.hpp`, `StringView.hpp`, `ViewPtr.hpp`, `Span.hpp`, `FunctionRef.hpp`, `Variant.hpp`, `Either.hpp`, `Bits.hpp`, `Weak.hpp` |
+| `include/bbcore/common/` | Shared helpers: `StringUtils.hpp` (case/trim/split/join/parse helpers, `IntegerParser<T>`), `Env.hpp` (`getEnv`), `MacroExpand.hpp` (`BB_PASTE` up to 32 args), `Random.hpp`, `StringBuilder.hpp`, `Time.hpp` |
+| `include/bbcore/collections/` | General-purpose containers: `Bytes.hpp`, `SmallVec.hpp`, `IndexMap.hpp`, `SlotMap.hpp`, `BitSet.hpp`, `HashMap.hpp`, `HashSet.hpp`, `LruCache.hpp`, `Arena.hpp` |
+| `include/bbcore/concurrency/` | Queues, threads and shared ownership: `ConcurrentQueue.hpp`, `SpscQueue.hpp`, `MpscQueue.hpp`, `AtomicSharedPtr.hpp`, `Thread.hpp`, `ThreadPool.hpp`, `Channel.hpp`, `CondVar.hpp`, `Mutex.hpp`, `RwLock.hpp`, `StopToken.hpp`, `Sync.hpp` |
+| `include/bbcore/cli/` | Command-line parsing: `CommandParser.hpp` (`CommandParser`, `CommandOption<T>`, `CommandFlag`, `CommandValue<T>`, `CommandArgs`, groups, subcommands, env/config fallback, shell completion) |
+| `include/bbcore/encoding/` | Binary codecs and hashing: `BinaryCodec.hpp` (`ByteReader`, `ByteWriter`), `Base64.hpp`, `Hex.hpp`, `Hash.hpp` (`fnv1a32`/`fnv1a64`, `crc32`, `crc32c`, `xxHash32`/`xxHash64`, `hashCombine`), `BitStream.hpp`, `Url.hpp`, `Utf8.hpp` |
+| `include/bbcore/fs/` | Cross-platform paths and file operations: `Path.hpp` (`Path`, glob matching), `FileSystem.hpp` (filesystem helpers, `FileMetadata`), `File.hpp`, `TempDir.hpp` |
+| `include/bbcore/config/` | Configuration parsing: `ConfigParserFactory.hpp` (public entry), `IConfig.hpp` (config interface), `ConfigRegistry.hpp` (registry + macro), `ConfigSerde.hpp` (struct registration), `ConfigTypes.hpp`, `ConfigValue.hpp`, `ConfigFile.hpp` (hot reload), `ConfigCli.hpp` (CLI fallback binding), `detail/ConfigParser.hpp` (internal facade), `detail/KeyPath.hpp`, `detail/JsonConfig.hpp`, `detail/YamlConfig.hpp`, `detail/IniConfig.hpp`, `detail/TomlConfig.hpp`, `detail/FileIo.hpp` (UTF-8 path file helpers) |
 | `include/bbcore/CompilerFeatures.hpp` | `BB_NODISCARD` feature shim shared by the headers |
-| `tests/` | GoogleTest sources grouped by component (`stdx/`, `collections/`, `concurrency/`, `cli/`, `encoding/`, `fs/`, `config/`) + `gtest_main.cpp` runner |
+| `tests/` | GoogleTest sources grouped by component (`stdx/`, `common/`, `collections/`, `concurrency/`, `cli/`, `encoding/`, `fs/`, `config/`) + `gtest_main.cpp` runner |
 | `benchmarks/` | `benchmark_main.cpp` + Google Benchmark suites grouped by component (`stdx/`, `collections/`, `concurrency/`) |
 | `examples/consumer/` | Standalone downstream project: `find_package(bb-core CONFIG)` + install prefix |
 | `cmake/` | `include.cmake`, `Utils.cmake`, `Summary.cmake`, `3rdparty/*.cmake`, `bb-coreConfig.cmake.in` |
@@ -286,17 +393,22 @@ ctest --test-dir build --output-on-failure                            # 2 tests:
 ./build/benchmarks/bb-core-benchmarks --benchmark_min_time=0.05s   # standalone benchmark run
 ```
 
-Current suites: `AnyTest`, `OptionalThrowingTest`, `ConcurrentQueueTest`,
-`SpscQueueTest`, `MpscQueueTest`, `ResultTest`, `UnitTest`, `ScopedGuardTest`,
-`CowTest`, `OnceCellTest`, `CellTest`, `RefCellTest`, `LazyTest`, `BytesTest`,
-`BytesMutTest`, `BitFlagsTest`, `NonZeroTest`, `SmallVecTest`,
-`AtomicSharedPtrTest`, `ThreadTest`, `ScopedThreadTest`, `MutexTest`,
-`RwLockTest`, `StopTokenTest`, `SyncTest`, `SharedStrTest`,
-`IndexMapTest`, `SlotMapTest`, `BitSetTest`, `StringViewTest`, `SpanTest`,
-`FunctionRefTest`, `VariantTest`, `CommandParserTest`, `CommandValueTest`,
-`CommandArgsTest`, `BinaryCodecTest`, `Base64HexTest`, `HashTest`, `PathTest`,
-`FileSystemTest`, `ConfigParserTest`, `ConfigValueTest`, `ConfigSerdeTest`,
-`IniConfigTest`.
+Current suites: `AnyTest`, `OptionalThrowingTest`, `ResultTest`, `UnitTest`,
+`ScopedGuardTest`, `CowTest`, `OnceCellTest`, `CellTest`, `RefCellTest`,
+`LazyTest`, `BitFlagsTest`, `NonZeroTest`, `SharedStrTest`, `StringViewTest`,
+`SpanTest`, `FunctionRefTest`, `VariantTest`, `EitherTest`, `BitsTest`,
+`WeakTest`, `RandomTest`, `StringBuilderTest`, `StringUtilsTest`, `TimeTest`,
+`BytesTest`, `BytesMutTest`, `SmallVecTest`, `IndexMapTest`, `SlotMapTest`,
+`BitSetTest`, `HashMapTest`, `HashSetTest`, `LruCacheTest`, `ArenaTest`,
+`ConcurrentQueueTest`, `SpscQueueTest`, `MpscQueueTest`, `AtomicSharedPtrTest`,
+`ThreadTest`, `ScopedThreadTest`, `ThreadPoolTest`, `ChannelTest`,
+`CondVarTest`, `MutexTest`, `RwLockTest`, `StopTokenTest`, `SyncTest`,
+`CommandParserTest`, `CommandValueTest`, `CommandArgsTest`, `SubcommandTest`,
+`CommandGroupsTest`, `CommandFallbackTest`, `CommandCompletionTest`,
+`BinaryCodecTest`, `Base64HexTest`, `HashTest`, `BitStreamTest`, `UrlTest`,
+`Utf8Test`, `PathTest`, `FileSystemTest`, `FileTest`, `TempDirTest`,
+`ConfigParserTest`, `ConfigValueTest`, `ConfigSerdeTest`, `IniConfigTest`,
+`TomlConfigTest`, `TomlConfigWriteTest`, `ConfigFileTest`, `ConfigCliTest`.
 Test sources
 are found by suffix: any `*Test.cpp` under `tests/` is compiled into
 `bb-core-tests`, so a new test file is picked up automatically.

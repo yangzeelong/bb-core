@@ -222,6 +222,42 @@ TEST(PathTest, NativeAndPosixSeparators) {
 #endif
 }
 
+TEST(PathTest, GlobMatching) {
+    EXPECT_TRUE(globMatch("*.txt", "notes.txt"));
+    EXPECT_FALSE(globMatch("*.txt", "dir/notes.txt"));
+    EXPECT_TRUE(globMatch("dir/*.txt", "dir/notes.txt"));
+    EXPECT_FALSE(globMatch("dir/*.txt", "dir/sub/notes.txt"));
+    EXPECT_TRUE(globMatch("a?c", "abc"));
+    EXPECT_FALSE(globMatch("a?c", "a/c"));
+    EXPECT_TRUE(globMatch("**/*.cpp", "main.cpp"));
+    EXPECT_TRUE(globMatch("**/*.cpp", "src/core/main.cpp"));
+    EXPECT_TRUE(globMatch("src/**/*.cpp", "src/core/main.cpp"));
+    EXPECT_TRUE(globMatch("src/**/*.cpp", "src/main.cpp"));
+    EXPECT_TRUE(globMatch("src/**", "src/a/b"));
+    EXPECT_TRUE(globMatch("[a-c]*.txt", "bell.txt"));
+    EXPECT_FALSE(globMatch("[a-c]*.txt", "dell.txt"));
+    EXPECT_TRUE(globMatch("[!a-c]*.txt", "dell.txt"));
+    EXPECT_FALSE(globMatch("[!a-c]*.txt", "bell.txt"));
+    EXPECT_TRUE(globMatch("file[12].dat", "file1.dat"));
+    EXPECT_FALSE(globMatch("file[12].dat", "file3.dat"));
+    EXPECT_TRUE(globMatch("a/b", "a\\b"));
+    // `**/` is only a directory wildcard at the start of a segment.
+    EXPECT_FALSE(globMatch("x**/", "x"));
+    EXPECT_FALSE(globMatch("a**/b", "ab"));
+    EXPECT_TRUE(globMatch("a/**/b", "a/b"));
+}
+
+TEST(PathTest, PathMatches) {
+    EXPECT_TRUE(Path("src/app/main.cpp").matches("src/**/*.cpp"));
+    EXPECT_TRUE(Path("main.cpp").matches("**/*.cpp"));
+    EXPECT_TRUE(Path("a/b/c").matches("a/*/c"));
+    EXPECT_FALSE(Path("a/b/d").matches("a/*/c"));
+    EXPECT_TRUE(Path("logs/app.log").matches("logs/*.log"));
+    EXPECT_TRUE(Path("a\\b\\c.txt").matches("a/**/*.txt"));
+    EXPECT_FALSE(Path("a/b/c.txt").matches("a/**/*.md"));
+    EXPECT_FALSE(Path("x").matches("x**/"));
+}
+
 TEST(PathTest, StringViewAndStringConstruction) {
     const std::string text = "dir/sub/file.txt";
     const StringView view(text);

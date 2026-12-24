@@ -61,6 +61,34 @@ public:
 
     bool has(const std::string& key) const { return m_config->has(key); }
 
+    // Raw text form of a value, used by generic adapters such as the CLI
+    // fallback binding (ConfigCli.hpp). Scalars return their text form; arrays
+    // are joined with commas so vector-typed CLI options can bind them.
+    Result<std::string, ConfigStatus> getText(const std::string& key) const {
+        std::string text;
+        ConfigStatus status = m_config->getString(key, text);
+        if (status.isOk()) {
+            return Result<std::string, ConfigStatus>::Ok(std::move(text));
+        }
+        if (status.code != ConfigStatus::Code::KeyNotFound &&
+            status.code != ConfigStatus::Code::TypeMismatch) {
+            return Result<std::string, ConfigStatus>::Err(status);
+        }
+        std::vector<std::string> items;
+        ConfigStatus arrayStatus = m_config->getArray(key, items);
+        if (!arrayStatus.isOk()) {
+            return Result<std::string, ConfigStatus>::Err(status);
+        }
+        std::string joined;
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            if (i != 0) {
+                joined += ",";
+            }
+            joined += items[i];
+        }
+        return Result<std::string, ConfigStatus>::Ok(std::move(joined));
+    }
+
     template <typename T>
     Result<T, ConfigStatus> get(const std::string& key) const {
         return getImpl<T>(key, detail::IsVector<T>(), detail::HasConfigSerde<T>());

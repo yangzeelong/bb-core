@@ -7,6 +7,7 @@
 #include "bbcore/stdx/Unit.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <climits>
 #include <cstddef>
@@ -20,12 +21,16 @@
 
 #if defined(_WIN32)
 #include <direct.h>
+#include <fcntl.h>
 #include <io.h>
+#include <process.h>
+#include <share.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <wchar.h>
 #else
 #include <dirent.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -42,8 +47,16 @@ struct FileStatus {
     bool isDirectory;
     bool isSymlink;
     std::uint64_t size;
+    // Last modification time in seconds since the Unix epoch (0 when missing).
+    std::int64_t modifiedTime;
 
-    FileStatus() : exists(false), isFile(false), isDirectory(false), isSymlink(false), size(0) {}
+    FileStatus()
+        : exists(false),
+          isFile(false),
+          isDirectory(false),
+          isSymlink(false),
+          size(0),
+          modifiedTime(0) {}
 };
 
 inline std::string makeError(const char* operation, const Path& path,
@@ -66,7 +79,12 @@ extern "C" __declspec(dllimport) int __stdcall WideCharToMultiByte(
     const char* defaultChar, int* usedDefaultChar);
 extern "C" __declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableW(
     const wchar_t* name, wchar_t* buffer, unsigned long size);
+extern "C" __declspec(dllimport) unsigned long __stdcall GetFileAttributesW(
+    const wchar_t* fileName);
 extern "C" __declspec(dllimport) unsigned long __stdcall GetLastError();
+extern "C" __declspec(dllimport) int __stdcall MoveFileExW(
+    const wchar_t* existingFileName, const wchar_t* newFileName,
+    unsigned long flags);
 } // namespace win32
 
 inline std::string platformErrorText(int errorNumber) {
@@ -136,16 +154,40 @@ inline std::wstring getEnvironmentWide(const wchar_t* name) {
     return std::wstring(buffer.data(), static_cast<std::size_t>(written));
 }
 
-inline Result<FileStatus, std::string> queryStatus(const Path& path, bool) {
+inline Result<FileStatus, std::string> queryStatus(const Path& path, bool followSymlinks) {
     const Result<std::wstring, std::string> wide = toWide(path.string());
     if (wide.isErr()) {
         return Result<FileStatus, std::string>::Err(makeError("stat", path, wide.error()));
     }
+    const wchar_t* widePath = wide.value().c_str();
+    // Probe the entry itself first: 0xFFFFFFFF is INVALID_FILE_ATTRIBUTES,
+    // 0x400 is FILE_ATTRIBUTE_REPARSE_POINT and 0x10 is
+    // FILE_ATTRIBUTE_DIRECTORY. _wstat64 follows reparse points, so these
+    // attributes are what let us tell a symlink/junction from its target (and
+    // recognize a dangling link at all).
+    const unsigned long attributes = win32::GetFileAttributesW(widePath);
+    const bool hasAttributes = attributes != 0xFFFFFFFFul;
+    const bool isReparse = hasAttributes && (attributes & 0x400ul) != 0ul;
+    const bool attributeDirectory = hasAttributes && (attributes & 0x10ul) != 0ul;
+
     struct _stat64 info;
     errno = 0;
-    if (::_wstat64(wide.value().c_str(), &info) != 0) {
+    if (::_wstat64(widePath, &info) != 0) {
         const int errorNumber = errno;
         if (errorNumber == ENOENT || errorNumber == ENOTDIR) {
+            if (!followSymlinks && isReparse) {
+                // lstat semantics for a dangling symlink/junction.
+                FileStatus linkStatus;
+                linkStatus.exists = true;
+                linkStatus.isFile = false;
+                linkStatus.isDirectory = attributeDirectory;
+                linkStatus.isSymlink = true;
+                linkStatus.size = 0;
+                linkStatus.modifiedTime = 0;
+                return Result<FileStatus, std::string>::Ok(linkStatus);
+            }
+            // stat semantics on a dangling link (or a missing path): empty
+            // status, matching POSIX stat.
             return Result<FileStatus, std::string>::Ok(FileStatus());
         }
         return Result<FileStatus, std::string>::Err(
@@ -157,7 +199,69 @@ inline Result<FileStatus, std::string> queryStatus(const Path& path, bool) {
     status.isFile = (mode & static_cast<unsigned int>(_S_IFREG)) != 0;
     status.isDirectory = (mode & static_cast<unsigned int>(_S_IFDIR)) != 0;
     status.size = info.st_size > 0 ? static_cast<std::uint64_t>(info.st_size) : 0u;
+    status.modifiedTime = static_cast<std::int64_t>(info.st_mtime);
+    if (isReparse) {
+        status.isSymlink = true;
+        if (!followSymlinks) {
+            // Describe the reparse point entry itself, not its target.
+            status.exists = true;
+            status.isSymlink = true;
+            status.isDirectory = attributeDirectory;
+            status.isFile = false;
+            status.size = 0;
+            status.modifiedTime = 0;
+        }
+    }
     return Result<FileStatus, std::string>::Ok(status);
+}
+
+inline Result<bool, std::string> createNewFileExclusive(const Path& path) {
+    const Result<std::wstring, std::string> wide = toWide(path.string());
+    if (wide.isErr()) {
+        return Result<bool, std::string>::Err(makeError("createFile", path, wide.error()));
+    }
+    int fd = -1;
+    errno = 0;
+    const int rc = ::_wsopen_s(&fd, wide.value().c_str(),
+                               _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _SH_DENYRW,
+                               _S_IREAD | _S_IWRITE);
+    if (rc == 0 && fd >= 0) {
+        ::_close(fd);
+        return Result<bool, std::string>::Ok(true);
+    }
+    if (rc == EEXIST) {
+        return Result<bool, std::string>::Ok(false);
+    }
+    const int errorNumber = rc != 0 ? rc : errno;
+    return Result<bool, std::string>::Err(makeError(
+        "createFile", path, platformErrorText(errorNumber)));
+}
+
+inline bool sameFileIdentity(const Path&, const Path&) {
+    // POSIX inode identity checks are not meaningful with the CRT stat layout.
+    return false;
+}
+
+inline Result<Unit, std::string> replaceFileEntry(const Path& from, const Path& to) {
+    const Result<std::wstring, std::string> wideFrom = toWide(from.string());
+    if (wideFrom.isErr()) {
+        return Result<Unit, std::string>::Err(makeError("copyFile", from, wideFrom.error()));
+    }
+    const Result<std::wstring, std::string> wideTo = toWide(to.string());
+    if (wideTo.isErr()) {
+        return Result<Unit, std::string>::Err(makeError("copyFile", to, wideTo.error()));
+    }
+    // MOVEFILE_REPLACE_EXISTING (0x1) | MOVEFILE_WRITE_THROUGH (0x8).
+    if (win32::MoveFileExW(wideFrom.value().c_str(), wideTo.value().c_str(),
+                           0x1ul | 0x8ul) != 0) {
+        return Result<Unit, std::string>::Ok(Unit{});
+    }
+    // Capture GetLastError before any other call can clobber it. The code is a
+    // Win32 error, not a CRT errno, so it must not go through
+    // platformErrorText (which would look it up in the strerror table).
+    const unsigned long lastError = win32::GetLastError();
+    return Result<Unit, std::string>::Err(
+        makeError("copyFile", to, "Win32 error " + std::to_string(lastError)));
 }
 
 inline Result<Unit, std::string> createSingleDirectory(const Path& path) {
@@ -345,6 +449,42 @@ inline Result<std::FILE*, std::string> openWriteFile(const Path& path) {
     return Result<std::FILE*, std::string>::Ok(file);
 }
 
+// Opens `path` for writing, creating it exclusively (O_EXCL). Returns
+// Ok(nullptr) when the path already exists so callers can retry with another
+// name; never follows a pre-existing symlink. `mode` is ignored on Windows.
+inline Result<std::FILE*, std::string> openWriteFileExclusive(const Path& path,
+                                                              std::uint32_t mode) {
+    (void)mode;
+    const Result<std::wstring, std::string> wide = toWide(path.string());
+    if (wide.isErr()) {
+        return Result<std::FILE*, std::string>::Err(makeError("write", path, wide.error()));
+    }
+    int fd = -1;
+    errno = 0;
+    const int rc = ::_wsopen_s(&fd, wide.value().c_str(),
+                               _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _SH_DENYRW,
+                               _S_IREAD | _S_IWRITE);
+    if (rc == EEXIST) {
+        return Result<std::FILE*, std::string>::Ok(nullptr);
+    }
+    if (rc != 0 || fd < 0) {
+        const int errorNumber = rc != 0 ? rc : errno;
+        return Result<std::FILE*, std::string>::Err(
+            makeError("write", path, platformErrorText(errorNumber)));
+    }
+    std::FILE* file = ::_fdopen(fd, "wb");
+    if (file == nullptr) {
+        const int errorNumber = errno;
+        ::_close(fd);
+        return Result<std::FILE*, std::string>::Err(
+            makeError("write", path, platformErrorText(errorNumber)));
+    }
+    return Result<std::FILE*, std::string>::Ok(file);
+}
+
+// Windows has no POSIX permission bits; the mode is unused.
+inline std::uint32_t sourceFileMode(const Path&) { return 0666u; }
+
 #else // POSIX
 
 inline std::string platformErrorText(int errorNumber) {
@@ -373,7 +513,48 @@ inline Result<FileStatus, std::string> queryStatus(const Path& path, bool follow
     status.isDirectory = S_ISDIR(info.st_mode);
     status.isSymlink = S_ISLNK(info.st_mode);
     status.size = info.st_size > 0 ? static_cast<std::uint64_t>(info.st_size) : 0u;
+    status.modifiedTime = static_cast<std::int64_t>(info.st_mtime);
     return Result<FileStatus, std::string>::Ok(status);
+}
+
+inline Result<bool, std::string> createNewFileExclusive(const Path& path) {
+    const std::string native = path.string();
+    errno = 0;
+    const int fd = ::open(native.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd >= 0) {
+        ::close(fd);
+        return Result<bool, std::string>::Ok(true);
+    }
+    const int errorNumber = errno;
+    if (errorNumber == EEXIST) {
+        return Result<bool, std::string>::Ok(false);
+    }
+    return Result<bool, std::string>::Err(
+        makeError("createFile", path, platformErrorText(errorNumber)));
+}
+
+inline bool sameFileIdentity(const Path& first, const Path& second) {
+    struct stat firstInfo;
+    struct stat secondInfo;
+    if (::stat(first.string().c_str(), &firstInfo) != 0) {
+        return false;
+    }
+    if (::stat(second.string().c_str(), &secondInfo) != 0) {
+        return false;
+    }
+    return firstInfo.st_dev == secondInfo.st_dev && firstInfo.st_ino == secondInfo.st_ino;
+}
+
+inline Result<Unit, std::string> replaceFileEntry(const Path& from, const Path& to) {
+    const std::string nativeFrom = from.string();
+    const std::string nativeTo = to.string();
+    errno = 0;
+    if (::rename(nativeFrom.c_str(), nativeTo.c_str()) == 0) {
+        return Result<Unit, std::string>::Ok(Unit{});
+    }
+    const int errorNumber = errno;
+    return Result<Unit, std::string>::Err(
+        makeError("copyFile", to, platformErrorText(errorNumber)));
 }
 
 inline Result<Unit, std::string> createSingleDirectory(const Path& path) {
@@ -512,7 +693,66 @@ inline Result<std::FILE*, std::string> openWriteFile(const Path& path) {
     return Result<std::FILE*, std::string>::Ok(file);
 }
 
+// Opens `path` for writing, creating it exclusively (O_EXCL). Returns
+// Ok(nullptr) when the path already exists so callers can retry with another
+// name; never follows a pre-existing symlink. `mode` is applied exactly (the
+// process umask is bypassed with fchmod) so a copied file keeps its source
+// permissions.
+inline Result<std::FILE*, std::string> openWriteFileExclusive(const Path& path,
+                                                              std::uint32_t mode) {
+    const std::string native = path.string();
+    errno = 0;
+    const int fd = ::open(native.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) {
+        const int errorNumber = errno;
+        if (errorNumber == EEXIST) {
+            return Result<std::FILE*, std::string>::Ok(nullptr);
+        }
+        return Result<std::FILE*, std::string>::Err(
+            makeError("write", path, platformErrorText(errorNumber)));
+    }
+    if (::fchmod(fd, static_cast<mode_t>(mode & 07777u)) != 0) {
+        const int errorNumber = errno;
+        ::close(fd);
+        return Result<std::FILE*, std::string>::Err(
+            makeError("write", path, platformErrorText(errorNumber)));
+    }
+    std::FILE* file = ::fdopen(fd, "wb");
+    if (file == nullptr) {
+        const int errorNumber = errno;
+        ::close(fd);
+        return Result<std::FILE*, std::string>::Err(
+            makeError("write", path, platformErrorText(errorNumber)));
+    }
+    return Result<std::FILE*, std::string>::Ok(file);
+}
+
+// Permission bits to give a copy of `path`: the source mode when it can be
+// read, otherwise the conventional 0666 (still subject to fchmod above).
+inline std::uint32_t sourceFileMode(const Path& path) {
+    struct stat info;
+    if (::stat(path.string().c_str(), &info) == 0) {
+        // Drop setuid/setgid/sticky bits like cp does: a copy must not inherit
+        // privilege bits from the source.
+        return static_cast<std::uint32_t>(info.st_mode) & 0777u;
+    }
+    return 0666u;
+}
+
 #endif
+
+inline unsigned long currentProcessIdNumber() {
+#if defined(_WIN32)
+    return static_cast<unsigned long>(::_getpid());
+#else
+    return static_cast<unsigned long>(::getpid());
+#endif
+}
+
+inline std::uint64_t nextCopySequence() {
+    static std::atomic<std::uint64_t> counter(0);
+    return counter.fetch_add(1u, std::memory_order_relaxed);
+}
 
 } // namespace detail
 
@@ -554,6 +794,48 @@ inline Result<std::uint64_t, std::string> fileSize(const Path& path) {
             detail::makeError("fileSize", path, "is a directory"));
     }
     return Result<std::uint64_t, std::string>::Ok(status.value().size);
+}
+
+// Snapshot of the filesystem entry at `path`, as returned by `metadata`.
+// A missing path is reported as Ok with `exists == false` rather than an error.
+// Type, size and modifiedTime follow symlinks; `isSymlink` describes the entry
+// itself (so a symlink to a file has `isSymlink == true, isFile == true`).
+// A dangling symlink is reported with `exists == false, isSymlink == true`
+// (matching stat + lstat semantics).
+// `modifiedTime` is in seconds since the Unix epoch (0 when missing).
+struct FileMetadata {
+    bool exists;
+    bool isFile;
+    bool isDirectory;
+    bool isSymlink;
+    std::uint64_t size;
+    std::int64_t modifiedTime;
+
+    FileMetadata()
+        : exists(false),
+          isFile(false),
+          isDirectory(false),
+          isSymlink(false),
+          size(0),
+          modifiedTime(0) {}
+};
+
+inline Result<FileMetadata, std::string> metadata(const Path& path) {
+    const Result<detail::FileStatus, std::string> status = detail::queryStatus(path, true);
+    if (status.isErr()) {
+        return Result<FileMetadata, std::string>::Err(status.error());
+    }
+    FileMetadata result;
+    result.exists = status.value().exists;
+    result.isFile = status.value().isFile;
+    result.isDirectory = status.value().isDirectory;
+    result.size = status.value().size;
+    result.modifiedTime = status.value().modifiedTime;
+    const Result<detail::FileStatus, std::string> entry = detail::queryStatus(path, false);
+    if (entry.isOk()) {
+        result.isSymlink = entry.value().isSymlink;
+    }
+    return Result<FileMetadata, std::string>::Ok(result);
 }
 
 inline Result<Unit, std::string> createDirectory(const Path& path) {
@@ -610,6 +892,9 @@ inline Result<Unit, std::string> remove(const Path& path) {
             detail::makeError("remove", path, "no such file or directory"));
     }
     if (status.value().isSymlink) {
+        if (status.value().isDirectory) {
+            return detail::removeDirectoryEntry(path);
+        }
         return detail::removeFileEntry(path);
     }
     if (status.value().isDirectory) {
@@ -627,6 +912,9 @@ inline Result<Unit, std::string> removeAll(const Path& path) {
         return Result<Unit, std::string>::Ok(Unit{});
     }
     if (status.value().isSymlink) {
+        if (status.value().isDirectory) {
+            return detail::removeDirectoryEntry(path);
+        }
         return detail::removeFileEntry(path);
     }
     if (!status.value().isDirectory) {
@@ -701,21 +989,52 @@ inline Result<Unit, std::string> copyFile(const Path& from, const Path& to) {
         return Result<Unit, std::string>::Err(
             detail::makeError("copyFile", to, "destination is a directory"));
     }
+    if (destination.value().exists && detail::sameFileIdentity(from, to)) {
+        return Result<Unit, std::string>::Err(
+            detail::makeError("copyFile", from,
+                              "source and destination refer to the same file"));
+    }
+    // Copy into a unique temporary in the destination directory, then replace
+    // the destination atomically. A failed copy never truncates or removes an
+    // existing destination. The temporary is created with O_EXCL so a
+    // pre-existing symlink with a predictable name can never be followed.
+    // Note: when `to` is itself a symlink, the link is replaced rather than
+    // written through (unlike `cp` without -P semantics). A crash between the
+    // temporary write and the rename can leave a `.bbcore_copy_tmp_*` file
+    // behind in the destination directory.
     const Result<std::FILE*, std::string> input = detail::openReadFile(from);
     if (input.isErr()) {
         return Result<Unit, std::string>::Err(input.error());
     }
-    const Result<std::FILE*, std::string> output = detail::openWriteFile(to);
-    if (output.isErr()) {
-        std::fclose(input.value());
-        return Result<Unit, std::string>::Err(output.error());
+    Path tempPath;
+    std::FILE* outputFile = nullptr;
+    const std::uint32_t mode = detail::sourceFileMode(from);
+    for (int attempt = 0; attempt < 100 && outputFile == nullptr; ++attempt) {
+        tempPath = to.parent() / Path(".bbcore_copy_tmp_" +
+                                      std::to_string(detail::currentProcessIdNumber()) + "_" +
+                                      std::to_string(detail::nextCopySequence()));
+        const Result<std::FILE*, std::string> created =
+            detail::openWriteFileExclusive(tempPath, mode);
+        if (created.isErr()) {
+            std::fclose(input.value());
+            return Result<Unit, std::string>::Err(created.error());
+        }
+        outputFile = created.value();
     }
+    if (outputFile == nullptr) {
+        std::fclose(input.value());
+        return Result<Unit, std::string>::Err(
+            detail::makeError("copyFile", to, "cannot create a unique temporary file"));
+    }
+    std::FILE* output = outputFile;
     std::vector<char> buffer(64u * 1024u);
     std::string error;
     for (;;) {
+        errno = 0;
         const std::size_t count = std::fread(buffer.data(), 1, buffer.size(), input.value());
         if (count > 0) {
-            const std::size_t written = std::fwrite(buffer.data(), 1, count, output.value());
+            errno = 0;
+            const std::size_t written = std::fwrite(buffer.data(), 1, count, output);
             if (written != count) {
                 error = detail::makeError("copyFile", to, detail::platformErrorText(errno));
                 break;
@@ -729,12 +1048,18 @@ inline Result<Unit, std::string> copyFile(const Path& from, const Path& to) {
         }
     }
     std::fclose(input.value());
-    if (std::fclose(output.value()) != 0 && error.empty()) {
+    errno = 0;
+    if (std::fclose(output) != 0 && error.empty()) {
         error = detail::makeError("copyFile", to, detail::platformErrorText(errno));
     }
     if (!error.empty()) {
-        detail::removeFileEntry(to);
+        detail::removeFileEntry(tempPath);
         return Result<Unit, std::string>::Err(std::move(error));
+    }
+    const Result<Unit, std::string> replaced = detail::replaceFileEntry(tempPath, to);
+    if (replaced.isErr()) {
+        detail::removeFileEntry(tempPath);
+        return Result<Unit, std::string>::Err(replaced.error());
     }
     return Result<Unit, std::string>::Ok(Unit{});
 }
@@ -782,6 +1107,7 @@ inline Result<std::string, std::string> readText(const Path& path) {
     std::string result;
     char buffer[8192];
     for (;;) {
+        errno = 0;
         const std::size_t count = std::fread(buffer, 1, sizeof(buffer), file.value());
         if (count > 0) {
             result.append(buffer, count);
@@ -807,12 +1133,14 @@ inline Result<Unit, std::string> writeText(const Path& path, StringView text) {
     }
     std::string error;
     if (!text.empty()) {
+        errno = 0;
         const std::size_t written =
             std::fwrite(text.data(), 1, text.size(), file.value());
         if (written != text.size()) {
             error = detail::makeError("writeText", path, detail::platformErrorText(errno));
         }
     }
+    errno = 0;
     if (std::fclose(file.value()) != 0 && error.empty()) {
         error = detail::makeError("writeText", path, detail::platformErrorText(errno));
     }
@@ -830,6 +1158,7 @@ inline Result<Bytes, std::string> readBytes(const Path& path) {
     BytesMut result;
     std::uint8_t buffer[8192];
     for (;;) {
+        errno = 0;
         const std::size_t count = std::fread(buffer, 1, sizeof(buffer), file.value());
         if (count > 0) {
             result.append(buffer, count);
@@ -855,12 +1184,14 @@ inline Result<Unit, std::string> writeBytes(const Path& path, const Bytes& bytes
     }
     std::string error;
     if (!bytes.empty()) {
+        errno = 0;
         const std::size_t written =
             std::fwrite(bytes.data(), 1, bytes.size(), file.value());
         if (written != bytes.size()) {
             error = detail::makeError("writeBytes", path, detail::platformErrorText(errno));
         }
     }
+    errno = 0;
     if (std::fclose(file.value()) != 0 && error.empty()) {
         error = detail::makeError("writeBytes", path, detail::platformErrorText(errno));
     }

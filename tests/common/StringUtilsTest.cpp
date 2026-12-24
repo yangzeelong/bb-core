@@ -1,0 +1,216 @@
+#include "bbcore/common/StringUtils.hpp"
+
+#include <gtest/gtest.h>
+
+#include <limits>
+#include <string>
+#include <vector>
+
+using namespace bbcore::common;
+
+TEST(StringUtilsTest, CaseAndTrim) {
+    EXPECT_EQ(toLower("HeLLo"), "hello");
+    EXPECT_EQ(toUpper("HeLLo"), "HELLO");
+    EXPECT_EQ(trim("  hi \t\n"), "hi");
+    EXPECT_EQ(trimStart("  hi  "), "hi  ");
+    EXPECT_EQ(trimEnd("  hi  "), "  hi");
+    EXPECT_TRUE(trim(" \t").empty());
+    EXPECT_TRUE(equalsIgnoreCase("AbC", "aBc"));
+    EXPECT_FALSE(equalsIgnoreCase("abc", "abcd"));
+    EXPECT_FALSE(equalsIgnoreCase("abc", "abd"));
+}
+
+TEST(StringUtilsTest, PrefixSuffixContains) {
+    EXPECT_TRUE(startsWith("bbcore", "bb"));
+    EXPECT_TRUE(startsWith("bb", "bb"));
+    EXPECT_FALSE(startsWith("bb", "bbcore"));
+    EXPECT_TRUE(endsWith("bbcore.hpp", ".hpp"));
+    EXPECT_FALSE(endsWith("bb", "bbcore"));
+    EXPECT_TRUE(contains("bbcore", "cor"));
+    EXPECT_FALSE(contains("bbcore", "xyz"));
+    EXPECT_TRUE(contains("abc", ""));
+}
+
+TEST(StringUtilsTest, ReplaceAll) {
+    EXPECT_EQ(replaceAll("a-b-c", "-", "::"), "a::b::c");
+    EXPECT_EQ(replaceAll("aaa", "aa", "b"), "ba");
+    EXPECT_EQ(replaceAll("abc", "", "x"), "abc");
+    EXPECT_EQ(replaceAll("abc", "z", "x"), "abc");
+    EXPECT_EQ(replaceAll("a.b", ".", ""), "ab");
+}
+
+TEST(StringUtilsTest, SplitAndJoin) {
+    const std::vector<std::string> csv = split("a,b,c", ',');
+    ASSERT_EQ(csv.size(), 3u);
+    EXPECT_EQ(csv[0], "a");
+    EXPECT_EQ(csv[1], "b");
+    EXPECT_EQ(csv[2], "c");
+
+    const std::vector<std::string> trailing = split("a,b,", ',');
+    ASSERT_EQ(trailing.size(), 3u);
+    EXPECT_EQ(trailing[2], "");
+
+    const std::vector<std::string> emptyInput = split("", ',');
+    ASSERT_EQ(emptyInput.size(), 1u);
+    EXPECT_EQ(emptyInput[0], "");
+
+    const std::vector<std::string> multi = split("one::two::three", "::");
+    ASSERT_EQ(multi.size(), 3u);
+    EXPECT_EQ(multi[1], "two");
+
+    const std::vector<std::string> noDelimiter = split("abc", "::");
+    ASSERT_EQ(noDelimiter.size(), 1u);
+    EXPECT_EQ(noDelimiter[0], "abc");
+
+    const std::vector<std::string> emptyDelimiter = split("abc", "");
+    ASSERT_EQ(emptyDelimiter.size(), 1u);
+    EXPECT_EQ(emptyDelimiter[0], "abc");
+
+    EXPECT_EQ(join(csv, "::"), "a::b::c");
+    EXPECT_EQ(join(std::vector<std::string>(), ","), "");
+    EXPECT_EQ(join(std::vector<std::string>(1, "only"), ","), "only");
+}
+
+TEST(StringUtilsTest, ParseBool) {
+    bool value = false;
+    std::string error;
+    EXPECT_TRUE(parseBool("true", value, error));
+    EXPECT_TRUE(value);
+    EXPECT_TRUE(parseBool(" YES ", value, error));
+    EXPECT_TRUE(value);
+    EXPECT_TRUE(parseBool("1", value, error));
+    EXPECT_TRUE(value);
+    EXPECT_TRUE(parseBool("on", value, error));
+    EXPECT_TRUE(value);
+
+    EXPECT_TRUE(parseBool("FALSE", value, error));
+    EXPECT_FALSE(value);
+    EXPECT_TRUE(parseBool("0", value, error));
+    EXPECT_FALSE(value);
+    EXPECT_TRUE(parseBool("No", value, error));
+    EXPECT_FALSE(value);
+    EXPECT_TRUE(parseBool("off", value, error));
+    EXPECT_FALSE(value);
+
+    EXPECT_FALSE(parseBool("maybe", value, error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_FALSE(parseBool("", value, error));
+}
+
+TEST(StringUtilsTest, ParseFloat) {
+    double d = 0.0;
+    std::string error;
+    EXPECT_TRUE(parseFloat("3.5", d, error));
+    EXPECT_DOUBLE_EQ(d, 3.5);
+    EXPECT_TRUE(parseFloat("-1e3", d, error));
+    EXPECT_DOUBLE_EQ(d, -1000.0);
+
+    float f = 0.0f;
+    EXPECT_TRUE(parseFloat("2.25", f, error));
+    EXPECT_FLOAT_EQ(f, 2.25f);
+
+    EXPECT_FALSE(parseFloat("1.0x", d, error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_FALSE(parseFloat("nan", d, error));
+    EXPECT_FALSE(parseFloat("inf", d, error));
+    EXPECT_FALSE(parseFloat("1e40", f, error));
+    EXPECT_FALSE(parseFloat("", d, error));
+}
+
+TEST(StringUtilsTest, ParseFloatRangeAndLocale) {
+    double d = 0.0;
+    float f = 0.0f;
+    long double ld = 0.0L;
+    std::string error;
+
+    // Type-correct parsing: long double values keep long double range.
+    EXPECT_TRUE(parseFloat("1.5", ld, error));
+    EXPECT_EQ(1.5L, ld);
+
+    // float overflow and underflow are rejected.
+    EXPECT_FALSE(parseFloat("1e39", f, error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_FALSE(parseFloat("1e-50", f, error));
+    EXPECT_FALSE(error.empty());
+
+    // double overflow is rejected.
+    EXPECT_FALSE(parseFloat("1e400", d, error));
+    EXPECT_FALSE(error.empty());
+
+    // Surrounding whitespace is rejected rather than skipped.
+    EXPECT_FALSE(parseFloat(" 1.5", d, error));
+    EXPECT_FALSE(parseFloat("1.5 ", d, error));
+    EXPECT_FALSE(parseFloat("1.5\t", d, error));
+    EXPECT_FALSE(error.empty());
+
+    // Non-finite spellings are always rejected.
+    EXPECT_FALSE(parseFloat("nan", d, error));
+    EXPECT_FALSE(parseFloat("inf", d, error));
+    EXPECT_FALSE(parseFloat("-inf", d, error));
+    EXPECT_FALSE(error.empty());
+
+    // On platforms whose long double is wider than double, 1e400 must parse.
+    if ((std::numeric_limits<long double>::max_exponent10) >= 400) {
+        EXPECT_TRUE(parseFloat("1e400", ld, error));
+        EXPECT_GT(ld, static_cast<long double>((std::numeric_limits<double>::max)()));
+    }
+    const std::string longDoubleOverflow =
+        "1e" + std::to_string((std::numeric_limits<long double>::max_exponent10) + 10);
+    EXPECT_FALSE(parseFloat(longDoubleOverflow, ld, error));
+    EXPECT_FALSE(error.empty());
+}
+
+TEST(StringUtilsTest, ParseFloatFormattingUsesClassicLocale) {
+    EXPECT_EQ(floatToText(3.5), "3.5");
+    EXPECT_EQ(floatToText(1.5f), "1.5");
+}
+
+TEST(StringUtilsTest, IntegerParser) {
+    int signedValue = 0;
+    std::string error;
+    EXPECT_TRUE(IntegerParser<int>::parse("-42", signedValue, error));
+    EXPECT_EQ(signedValue, -42);
+
+    unsigned int unsignedValue = 0;
+    EXPECT_TRUE(IntegerParser<unsigned int>::parse("42", unsignedValue, error));
+    EXPECT_EQ(unsignedValue, 42u);
+    EXPECT_FALSE(IntegerParser<unsigned int>::parse("-1", unsignedValue, error));
+    EXPECT_FALSE(IntegerParser<int>::parse("abc", signedValue, error));
+    // Surrounding whitespace is rejected; trim() first when it is acceptable.
+    EXPECT_FALSE(IntegerParser<int>::parse(" 42", signedValue, error));
+    EXPECT_FALSE(IntegerParser<int>::parse("42 ", signedValue, error));
+    EXPECT_TRUE(IntegerParser<int>::parse(trim(" 42 "), signedValue, error));
+    EXPECT_EQ(signedValue, 42);
+}
+
+TEST(StringUtilsTest, IntegerParserRejectsLeadingWhitespaceAndUnsignedSigns) {
+    int signedValue = 0;
+    std::string error;
+    EXPECT_FALSE(IntegerParser<int>::parse(" 1", signedValue, error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_FALSE(IntegerParser<int>::parse("1 ", signedValue, error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_TRUE(IntegerParser<int>::parse("+5", signedValue, error));
+    EXPECT_EQ(5, signedValue);
+
+    unsigned long long unsignedValue = 0;
+    EXPECT_FALSE(
+        IntegerParser<unsigned long long>::parse(" -1", unsignedValue, error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_FALSE(
+        IntegerParser<unsigned long long>::parse(" -0", unsignedValue, error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_FALSE(
+        IntegerParser<unsigned long long>::parse("-1", unsignedValue, error));
+
+    EXPECT_TRUE(IntegerParser<unsigned long long>::parse(
+        "18446744073709551615", unsignedValue, error));
+    EXPECT_EQ((std::numeric_limits<unsigned long long>::max)(), unsignedValue);
+    EXPECT_FALSE(IntegerParser<unsigned long long>::parse(
+        "18446744073709551616", unsignedValue, error));
+    EXPECT_FALSE(error.empty());
+
+    unsigned int smallUnsigned = 0;
+    EXPECT_FALSE(IntegerParser<unsigned int>::parse(" 42", smallUnsigned, error));
+    EXPECT_FALSE(IntegerParser<unsigned int>::parse(" -0", smallUnsigned, error));
+}

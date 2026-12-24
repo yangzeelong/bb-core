@@ -63,7 +63,7 @@ jobs:
             test_filter: '*'
           - name: tsan
             flags: -fsanitize=thread
-            test_filter: 'ConcurrentQueueTest.*:SpscQueueTest.*:MpscQueueTest.*:ThreadTest.*:ScopedThreadTest.*:AtomicSharedPtrTest.*:MutexTest.*:RwLockTest.*:StopTokenTest.*:SyncTest.*'
+            test_filter: 'ConcurrentQueueTest.*:SpscQueueTest.*:MpscQueueTest.*:ThreadTest.*:ScopedThreadTest.*:ThreadPoolTest.*:ChannelTest.*:CondVarTest.*:AtomicSharedPtrTest.*:MutexTest.*:RwLockTest.*:StopTokenTest.*:SyncTest.*'
 
     steps:
       - uses: actions/checkout@v4

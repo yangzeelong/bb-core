@@ -77,7 +77,7 @@ target_link_libraries(bb-core-concurrency INTERFACE bb-core-stdx)
 target_link_libraries(bb-core-cli INTERFACE bb-core-stdx)
 target_link_libraries(bb-core-encoding INTERFACE bb-core-stdx bb-core-collections)
 target_link_libraries(bb-core-fs INTERFACE bb-core-stdx bb-core-collections)
-target_link_libraries(bb-core-config INTERFACE bb-core-stdx bb-core-common)
+target_link_libraries(bb-core-config INTERFACE bb-core-stdx bb-core-common bb-core-cli)
 
 # Umbrella target: keeps BB::Core working for existing consumers.
 add_library(bb-core INTERFACE)

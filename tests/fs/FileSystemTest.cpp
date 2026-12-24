@@ -264,6 +264,37 @@ TEST_F(FileSystemTest, RenameAndCopy) {
     EXPECT_TRUE(copyFile(copySource, m_base).isErr());
 }
 
+TEST_F(FileSystemTest, CopyFileRejectsAliasesOnPosix) {
+#ifndef _WIN32
+    const Path source = m_base / "copy_alias_source.txt";
+    ASSERT_TRUE(writeText(source, "original").isOk());
+
+    const Path link = m_base / "copy_alias_link.txt";
+    ASSERT_EQ(0, ::symlink(source.string().c_str(), link.string().c_str()));
+    const Result<Unit, std::string> linkCopy = copyFile(source, link);
+    ASSERT_TRUE(linkCopy.isErr());
+    EXPECT_NE(linkCopy.error().find("same file"), std::string::npos);
+    EXPECT_EQ(readText(source).value(), "original");
+    EXPECT_EQ(readText(link).value(), "original");
+
+    const Path hard = m_base / "copy_alias_hard.txt";
+    ASSERT_EQ(0, ::link(source.string().c_str(), hard.string().c_str()));
+    const Result<Unit, std::string> hardCopy = copyFile(source, hard);
+    ASSERT_TRUE(hardCopy.isErr());
+    EXPECT_NE(hardCopy.error().find("same file"), std::string::npos);
+    EXPECT_EQ(readText(source).value(), "original");
+    EXPECT_EQ(readText(hard).value(), "original");
+
+    // Overwriting a regular destination still succeeds with the new content.
+    const Path target = m_base / "copy_alias_target.txt";
+    ASSERT_TRUE(writeText(target, "old content that is longer").isOk());
+    ASSERT_TRUE(copyFile(source, target).isOk());
+    EXPECT_EQ(readText(target).value(), "original");
+#else
+    GTEST_SKIP() << "symlink/hardlink alias checks are POSIX-only";
+#endif
+}
+
 TEST_F(FileSystemTest, ListDirectoryAndIterDir) {
     EXPECT_TRUE(listDirectory(m_base / "missing").isErr());
     const Path file = m_base / "file.txt";
@@ -332,6 +363,40 @@ TEST_F(FileSystemTest, CurrentAndTempDirectories) {
     ASSERT_TRUE(temp.isOk()) << temp.error();
     EXPECT_TRUE(temp.value().isAbsolute());
     EXPECT_TRUE(isDirectory(temp.value()).value());
+}
+
+TEST_F(FileSystemTest, MetadataReportsMtimeAndSymlink) {
+    const Path file = m_base / "metadata_fields.txt";
+    ASSERT_TRUE(writeText(file, "hello").isOk());
+
+    const Result<FileMetadata, std::string> meta = metadata(file);
+    ASSERT_TRUE(meta.isOk()) << meta.error();
+    EXPECT_TRUE(meta.value().exists);
+    EXPECT_TRUE(meta.value().isFile);
+    EXPECT_FALSE(meta.value().isDirectory);
+    EXPECT_FALSE(meta.value().isSymlink);
+    EXPECT_EQ(meta.value().size, 5u);
+    EXPECT_GT(meta.value().modifiedTime, 1000000000);
+
+    const Result<FileMetadata, std::string> missing = metadata(m_base / "missing_meta");
+    ASSERT_TRUE(missing.isOk()) << missing.error();
+    EXPECT_FALSE(missing.value().exists);
+    EXPECT_FALSE(missing.value().isSymlink);
+    EXPECT_EQ(missing.value().modifiedTime, 0);
+
+#ifdef _WIN32
+    GTEST_SKIP() << "creating symlinks requires extra privileges on Windows";
+#else
+    const Path link = m_base / "metadata_link.txt";
+    ASSERT_EQ(0, ::symlink(file.string().c_str(), link.string().c_str()));
+    const Result<FileMetadata, std::string> linkMeta = metadata(link);
+    ASSERT_TRUE(linkMeta.isOk()) << linkMeta.error();
+    EXPECT_TRUE(linkMeta.value().exists);
+    EXPECT_TRUE(linkMeta.value().isSymlink);
+    EXPECT_TRUE(linkMeta.value().isFile);
+    EXPECT_EQ(linkMeta.value().size, 5u);
+    EXPECT_EQ(0, ::unlink(link.string().c_str()));
+#endif
 }
 
 TEST_F(FileSystemTest, ErrorPathsAndMessages) {
