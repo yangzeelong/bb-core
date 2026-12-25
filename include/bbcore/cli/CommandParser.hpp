@@ -40,7 +40,8 @@ namespace bbcore {
 // Names are inferred from their spelling: `--name` is a long option, `-n` is a
 // short option, anything else is positional. Supported syntax: `--name value`,
 // `--name=value`, `-n value`, `-nvalue`, `-n=value`, combined short flags
-// (`-vq`), `--` to stop option parsing, and an automatic `--help`.
+// (`-vq`), `--` to stop option parsing, and an automatic `--help`. Calling
+// `setVersion("1.2.3")` additionally registers `--version`.
 //
 // Git-style subcommands are supported via `addSubcommand`:
 //
@@ -62,7 +63,7 @@ namespace bbcore {
 
 namespace detail {
 
-enum class CommandParseStatus { Parsed, HelpRequested };
+enum class CommandParseStatus { Parsed, HelpRequested, VersionRequested };
 
 using CommandParseResult = Result<CommandParseStatus, std::string>;
 
@@ -436,14 +437,22 @@ private:
 // a subcommand `--help`; in the latter case `hasSubcommand()` is true and
 // `subArgs().helpRequested()` is also true.
 //
-// A help request short-circuits parsing, so the value namespace may be empty
-// (or only partially filled) whenever `helpRequested()` is true; read values
-// only on the non-help path.
+// `versionRequested()` behaves the same way for the `--version` flag registered
+// by `CommandParser::setVersion`, and `versionText()` holds the top-level
+// version string; when the flag was given inside a subcommand whose parser has
+// its own version text and the top-level one is empty, the subcommand's text is
+// reported instead.
+//
+// A help or version request short-circuits parsing, so the value namespace may
+// be empty (or only partially filled) whenever `helpRequested()` or
+// `versionRequested()` is true; read values only on the normal path.
 class CommandArgs {
 public:
     CommandArgs() = default;
 
     bool helpRequested() const noexcept { return m_helpRequested; }
+    bool versionRequested() const noexcept { return m_versionRequested; }
+    const std::string& versionText() const noexcept { return m_versionText; }
     bool hasSubcommand() const noexcept { return !m_subcommand.empty(); }
     const std::string& subcommand() const noexcept { return m_subcommand; }
     const CommandArgs& subArgs() const noexcept {
@@ -493,7 +502,9 @@ private:
     std::unordered_set<std::string> m_provided;
     std::shared_ptr<CommandArgs> m_subArgs;
     std::string m_subcommand;
+    std::string m_versionText;
     bool m_helpRequested = false;
+    bool m_versionRequested = false;
 };
 
 // Shell dialects understood by `CommandParser::completionScript`.
@@ -829,6 +840,27 @@ public:
         return *this;
     }
 
+    // Registers a `--version` flag (no short name) that reports `version` and
+    // exits. Parsing short-circuits on `--version` exactly like `--help`, and
+    // `--help` wins when both appear. The flag propagates to subcommands --
+    // both already-registered ones and ones added later -- so
+    // `prog clone --version` reports the top-level version. Without a call to
+    // setVersion, `--version` stays an unknown option.
+    CommandParser& setVersion(const std::string& version) {
+        m_versionText = version;
+        if (m_versionFlag == nullptr) {
+            std::unique_ptr<detail::CommandFlag> versionFlag(
+                new detail::CommandFlag("version", '\0', "show version information and exit"));
+            detail::CommandFlag* raw = versionFlag.get();
+            registerOption(std::move(versionFlag));
+            m_versionFlag = raw;
+        }
+        for (auto& entry : m_subcommands) {
+            entry.parser->setVersion(version);
+        }
+        return *this;
+    }
+
     // Registers a git-style subcommand and returns its own parser so arguments,
     // flags and positionals can be declared on it:
     //
@@ -858,6 +890,9 @@ public:
         entry.help = help;
         entry.parser.reset(new CommandParser(m_program + " " + name, help));
         entry.parser->m_configLookup = m_configLookup;
+        if (m_versionFlag != nullptr) {
+            entry.parser->setVersion(m_versionText);
+        }
         CommandParser* raw = entry.parser.get();
         m_subcommands.push_back(std::move(entry));
         return *raw;
@@ -955,6 +990,11 @@ public:
             parsed.m_helpRequested = true;
             return Result<CommandArgs, std::string>::Ok(std::move(parsed));
         }
+        if (result.value() == detail::CommandParseStatus::VersionRequested) {
+            parsed.m_versionRequested = true;
+            parsed.m_versionText = m_versionText;
+            return Result<CommandArgs, std::string>::Ok(std::move(parsed));
+        }
 
         if (context.subcommandParser != nullptr) {
             Result<CommandArgs, std::string> sub =
@@ -966,6 +1006,17 @@ public:
             std::shared_ptr<CommandArgs> subArgs(new CommandArgs(std::move(sub.value())));
             if (subArgs->helpRequested()) {
                 parsed.m_helpRequested = true;
+                parsed.m_subArgs = subArgs;
+                return Result<CommandArgs, std::string>::Ok(std::move(parsed));
+            }
+            if (subArgs->versionRequested()) {
+                // A subcommand `--version` bubbles up. The reported text is the
+                // top-level version when one was set; otherwise fall back to the
+                // subcommand's own text (setVersion may have been called on the
+                // subcommand parser directly).
+                parsed.m_versionRequested = true;
+                parsed.m_versionText =
+                    m_versionText.empty() ? subArgs->versionText() : m_versionText;
                 parsed.m_subArgs = subArgs;
                 return Result<CommandArgs, std::string>::Ok(std::move(parsed));
             }
@@ -1297,6 +1348,20 @@ private:
                         return detail::CommandParseResult::Ok(
                             detail::CommandParseStatus::HelpRequested);
                     }
+                    if (current == m_versionFlag) {
+                        // `--version` short-circuits like `--help`, but `--help`
+                        // wins when both appear, so a later `--help` token still
+                        // turns this into a help request.
+                        context.subcommandName.clear();
+                        context.subcommandArgs.clear();
+                        context.subcommandParser = nullptr;
+                        if (hasHelpToken(args, index + 1)) {
+                            return detail::CommandParseResult::Ok(
+                                detail::CommandParseStatus::HelpRequested);
+                        }
+                        return detail::CommandParseResult::Ok(
+                            detail::CommandParseStatus::VersionRequested);
+                    }
                     continue;
                 }
 
@@ -1475,6 +1540,24 @@ private:
         }
         detail::CommandOptionBase* current = m_positionals[index++];
         return current->assign(token, error);
+    }
+
+    // Whether a `--help` token appears at or after `start`, stopping at the `--`
+    // terminator (after which `--help` is a positional value). Used to let
+    // `--help` win over `--version` regardless of their order. This scans the
+    // raw token list, so a `--help` that would otherwise be consumed as an
+    // option value still counts; that is intentional, because the help request
+    // short-circuits parsing before any value is assigned.
+    static bool hasHelpToken(const std::vector<std::string>& args, std::size_t start) {
+        for (std::size_t index = start; index < args.size(); ++index) {
+            if (args[index] == "--") {
+                return false;
+            }
+            if (args[index] == "--help") {
+                return true;
+            }
+        }
+        return false;
     }
 
     static bool applyFallbackValue(detail::CommandOptionBase& option, const std::string& text,
@@ -1797,6 +1880,8 @@ private:
     std::unordered_map<std::string, detail::CommandOptionBase*> m_longIndex;
     std::unordered_map<char, detail::CommandOptionBase*> m_shortIndex;
     detail::CommandFlag* m_helpFlag = nullptr;
+    detail::CommandFlag* m_versionFlag = nullptr;
+    std::string m_versionText;
     std::vector<RegisteredArgument> m_arguments;
     std::unordered_set<std::string> m_argumentNames;
     std::vector<std::unique_ptr<CommandGroup>> m_groups;

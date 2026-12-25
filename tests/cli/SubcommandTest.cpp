@@ -274,3 +274,47 @@ TEST(SubcommandTest, SupportsNestedSubcommands) {
     EXPECT_EQ(std::string("origin"), remoteArgs.subArgs().get<std::string>("name"));
     EXPECT_EQ(std::string("https://example"), remoteArgs.subArgs().get<std::string>("url"));
 }
+
+TEST(SubcommandTest, VersionBubblesFromSubcommand) {
+    CommandParser parser("git", "git-like tool");
+    configureGit(parser);
+    parser.setVersion("1.2.3");
+
+    auto top = parser.parseArgs(args({"--version"}));
+    ASSERT_TRUE(top.isOk());
+    EXPECT_TRUE(top.value().versionRequested());
+    EXPECT_EQ(std::string("1.2.3"), top.value().versionText());
+    EXPECT_FALSE(top.value().hasSubcommand());
+
+    auto sub = parser.parseArgs(args({"clone", "--version"}));
+    ASSERT_TRUE(sub.isOk());
+    EXPECT_TRUE(sub.value().versionRequested());
+    EXPECT_EQ(std::string("1.2.3"), sub.value().versionText());
+    EXPECT_TRUE(sub.value().hasSubcommand());
+    EXPECT_EQ(std::string("clone"), sub.value().subcommand());
+    EXPECT_TRUE(sub.value().subArgs().versionRequested());
+
+    // A subcommand registered after setVersion still knows `--version`.
+    CommandParser late("git");
+    late.setVersion("2.0.0");
+    CommandParser& commit = late.addSubcommand("commit", "record changes");
+    commit.addArgument<std::string>("--message", "-m").required();
+
+    auto lateSub = late.parseArgs(args({"commit", "--version"}));
+    ASSERT_TRUE(lateSub.isOk());
+    EXPECT_TRUE(lateSub.value().versionRequested());
+    EXPECT_EQ(std::string("2.0.0"), lateSub.value().versionText());
+    EXPECT_EQ(std::string("commit"), lateSub.value().subcommand());
+}
+
+TEST(SubcommandTest, SubcommandVersionTextIsUsedWhenTopLevelHasNone) {
+    CommandParser parser("tool");
+    CommandParser& sub = parser.addSubcommand("run", "run something");
+    sub.setVersion("9.9.9");
+
+    auto parsed = parser.parseArgs(args({"run", "--version"}));
+    ASSERT_TRUE(parsed.isOk());
+    EXPECT_TRUE(parsed.value().versionRequested());
+    EXPECT_EQ(std::string("9.9.9"), parsed.value().versionText());
+    EXPECT_EQ(std::string("run"), parsed.value().subcommand());
+}

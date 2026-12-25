@@ -2,9 +2,12 @@
 
 #include <gtest/gtest.h>
 
+#include <functional>
 #include <limits>
 #include <string>
 #include <vector>
+
+#include "bbcore/collections/HashMap.hpp"
 
 using namespace bbcore::common;
 
@@ -150,7 +153,10 @@ TEST(StringUtilsTest, ParseFloatRangeAndLocale) {
     EXPECT_FALSE(error.empty());
 
     // On platforms whose long double is wider than double, 1e400 must parse.
-    if ((std::numeric_limits<long double>::max_exponent10) >= 400) {
+    // The value goes through a variable so MSVC does not report C4127 for a
+    // constant conditional on platforms where long double == double.
+    const bool wideLongDouble = (std::numeric_limits<long double>::max_exponent10) >= 400;
+    if (wideLongDouble) {
         EXPECT_TRUE(parseFloat("1e400", ld, error));
         EXPECT_GT(ld, static_cast<long double>((std::numeric_limits<double>::max)()));
     }
@@ -238,4 +244,41 @@ TEST(StringUtilsTest, FormatByteSizeDecimal) {
     EXPECT_EQ(formatByteSize(1000000000, false), "1.0 GB");
     EXPECT_EQ(formatByteSize(1000000000000ull, false), "1.0 TB");
     EXPECT_EQ(formatByteSize(1000000000000000ull, false), "1.0 PB");
+}
+
+TEST(StringUtilsTest, CaseInsensitiveFunctors) {
+    const CaseInsensitiveEqual equal;
+    EXPECT_TRUE(equal("AbC", "aBc"));
+    EXPECT_TRUE(equal("", ""));
+    EXPECT_FALSE(equal("abc", "abd"));
+    EXPECT_FALSE(equal("abc", "abcd"));
+
+    const CaseInsensitiveHash hash;
+    EXPECT_EQ(hash("Host"), hash("host"));
+    EXPECT_EQ(hash("HOST"), hash("hOsT"));
+    EXPECT_EQ(hash("Host"), std::hash<std::string>()(toLower("Host")));
+
+    // Both the functor and equalsIgnoreCase must agree with the explicit
+    // expectations (comparing them to each other would be tautological).
+    const std::string pairs[][2] = {{"AbC", "aBc"}, {"abc", "abd"}, {"", ""}, {"X", "x"}};
+    const bool expected[] = {true, false, true, true};
+    for (std::size_t index = 0; index < 4; ++index) {
+        EXPECT_EQ(expected[index], equal(pairs[index][0], pairs[index][1]));
+        EXPECT_EQ(expected[index], equalsIgnoreCase(pairs[index][0], pairs[index][1]));
+    }
+}
+
+TEST(StringUtilsTest, CaseInsensitiveHashMapKeys) {
+    bbcore::HashMap<std::string, int, CaseInsensitiveHash, CaseInsensitiveEqual> headers;
+    EXPECT_TRUE(headers.insert("Host", 1));
+    EXPECT_EQ(headers.size(), 1u);
+    EXPECT_TRUE(headers.contains("host"));
+    EXPECT_TRUE(headers.contains("HOST"));
+    EXPECT_EQ(1, headers.at("hOsT"));
+
+    // A case variant updates the existing entry instead of adding a new one.
+    headers["host"] = 2;
+    EXPECT_EQ(headers.size(), 1u);
+    EXPECT_EQ(2, headers.at("Host"));
+    EXPECT_FALSE(headers.contains("hostname"));
 }

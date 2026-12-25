@@ -6,8 +6,10 @@
 #include <cctype>
 #include <cerrno>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <iomanip>
 #include <limits>
 #include <locale>
@@ -45,6 +47,25 @@ inline bool equalsIgnoreCase(const std::string& lhs, const std::string& rhs) {
     }
     return true;
 }
+
+// ASCII-only case-insensitive equality, usable as the `Equal` parameter of
+// HashMap/HashSet. It applies the same tolower mapping as equalsIgnoreCase.
+struct CaseInsensitiveEqual {
+    bool operator()(const std::string& lhs, const std::string& rhs) const {
+        return equalsIgnoreCase(lhs, rhs);
+    }
+};
+
+// ASCII-only case-insensitive hash, usable as the `Hash` parameter of
+// HashMap/HashSet. Case variants hash identically because the text is lowered
+// before hashing, so it must be paired with CaseInsensitiveEqual:
+//
+//   HashMap<std::string, int, CaseInsensitiveHash, CaseInsensitiveEqual> headers;
+struct CaseInsensitiveHash {
+    std::size_t operator()(const std::string& text) const {
+        return std::hash<std::string>()(toLower(text));
+    }
+};
 
 inline std::string trimStart(const std::string& text) {
     std::size_t begin = 0;

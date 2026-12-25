@@ -95,6 +95,95 @@ inline std::uint32_t crc32c(StringView text) noexcept {
     return crc32c(text.data(), text.size());
 }
 
+// Incremental CRC-16/CCITT-FALSE (polynomial 0x1021, init 0xFFFF, no
+// reflection, xorout 0). Pass `previousCrc = 0xFFFF` for the first chunk.
+inline std::uint16_t crc16CcittFalseUpdate(std::uint16_t previousCrc,
+                                           const void* data,
+                                           std::size_t size) noexcept {
+    constexpr std::uint16_t kPoly = 0x1021u;
+    const auto* bytes = static_cast<const std::uint8_t*>(data);
+    std::uint16_t crc = previousCrc;
+    for (std::size_t i = 0; i < size; ++i) {
+        crc = static_cast<std::uint16_t>(crc ^
+                                         static_cast<std::uint16_t>(bytes[i] << 8));
+        for (int bit = 0; bit < 8; ++bit) {
+            if ((crc & 0x8000u) != 0u) {
+                crc = static_cast<std::uint16_t>((crc << 1) ^ kPoly);
+            } else {
+                crc = static_cast<std::uint16_t>(crc << 1);
+            }
+        }
+    }
+    return crc;
+}
+
+inline std::uint16_t crc16CcittFalse(const void* data, std::size_t size) noexcept {
+    return crc16CcittFalseUpdate(0xFFFFu, data, size);
+}
+
+inline std::uint16_t crc16CcittFalse(StringView text) noexcept {
+    return crc16CcittFalse(text.data(), text.size());
+}
+
+// Incremental CRC-16/MODBUS (reflected polynomial 0xA001, init 0xFFFF,
+// xorout 0). Pass `previousCrc = 0xFFFF` for the first chunk.
+inline std::uint16_t crc16ModbusUpdate(std::uint16_t previousCrc,
+                                       const void* data,
+                                       std::size_t size) noexcept {
+    constexpr std::uint16_t kPoly = 0xA001u;
+    const auto* bytes = static_cast<const std::uint8_t*>(data);
+    std::uint16_t crc = previousCrc;
+    for (std::size_t i = 0; i < size; ++i) {
+        crc = static_cast<std::uint16_t>(crc ^ bytes[i]);
+        for (int bit = 0; bit < 8; ++bit) {
+            if ((crc & 1u) != 0u) {
+                crc = static_cast<std::uint16_t>((crc >> 1) ^ kPoly);
+            } else {
+                crc = static_cast<std::uint16_t>(crc >> 1);
+            }
+        }
+    }
+    return crc;
+}
+
+inline std::uint16_t crc16Modbus(const void* data, std::size_t size) noexcept {
+    return crc16ModbusUpdate(0xFFFFu, data, size);
+}
+
+inline std::uint16_t crc16Modbus(StringView text) noexcept {
+    return crc16Modbus(text.data(), text.size());
+}
+
+// Incremental Adler-32 (modulus 65521). Pass `previousAdler = 1` for the first
+// chunk; the state packs `b` in the high half and `a` in the low half.
+inline std::uint32_t adler32Update(std::uint32_t previousAdler,
+                                   const void* data,
+                                   std::size_t size) noexcept {
+    constexpr std::uint32_t kMod = 65521u;
+    const auto* bytes = static_cast<const std::uint8_t*>(data);
+    std::uint32_t a = previousAdler & 0xFFFFu;
+    std::uint32_t b = (previousAdler >> 16) & 0xFFFFu;
+    for (std::size_t i = 0; i < size; ++i) {
+        a += bytes[i];
+        if (a >= kMod) {
+            a -= kMod;
+        }
+        b += a;
+        if (b >= kMod) {
+            b -= kMod;
+        }
+    }
+    return (b << 16) | a;
+}
+
+inline std::uint32_t adler32(const void* data, std::size_t size) noexcept {
+    return adler32Update(1u, data, size);
+}
+
+inline std::uint32_t adler32(StringView text) noexcept {
+    return adler32(text.data(), text.size());
+}
+
 namespace detail {
 
 inline std::uint32_t readLe32(const std::uint8_t* data) noexcept {
