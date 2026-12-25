@@ -104,8 +104,8 @@ inline std::uint16_t crc16CcittFalseUpdate(std::uint16_t previousCrc,
     const auto* bytes = static_cast<const std::uint8_t*>(data);
     std::uint16_t crc = previousCrc;
     for (std::size_t i = 0; i < size; ++i) {
-        crc = static_cast<std::uint16_t>(crc ^
-                                         static_cast<std::uint16_t>(bytes[i] << 8));
+        crc = static_cast<std::uint16_t>(
+            crc ^ static_cast<std::uint16_t>(static_cast<unsigned>(bytes[i]) << 8));
         for (int bit = 0; bit < 8; ++bit) {
             if ((crc & 0x8000u) != 0u) {
                 crc = static_cast<std::uint16_t>((crc << 1) ^ kPoly);

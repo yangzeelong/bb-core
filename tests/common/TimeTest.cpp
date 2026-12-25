@@ -131,9 +131,59 @@ TEST(TimeTest, ParseIso8601RejectsInvalidInput) {
     };
     for (const char* text : invalid) {
         EXPECT_TRUE(ParseIsoFails(text)) << text;
-        SystemClock::time_point parsed;
+        const SystemClock::time_point sentinel(std::chrono::milliseconds(123456));
+        SystemClock::time_point parsed = sentinel;
         std::string error;
         EXPECT_FALSE(parseIso8601(text, parsed, error)) << text;
+        EXPECT_EQ(sentinel, parsed) << text;
         EXPECT_NE(std::string::npos, error.find("parseIso8601")) << text;
+    }
+}
+
+TEST(TimeTest, ParseIso8601SystemClockRangeBounds) {
+    // Dates well within every 64-bit SystemClock::duration (including 64-bit ns
+    // clocks covering ~1677..2262) must round-trip on all platforms.
+    const char* const portableDates[] = {
+        "1700-01-01T00:00:00.000Z",
+        "2200-12-31T23:59:59.999Z",
+    };
+    for (const char* text : portableDates) {
+        const SystemClock::time_point parsed = ParseIso(text);
+        EXPECT_EQ(std::string(text), formatIso8601(parsed)) << text;
+    }
+
+    // Extreme four-digit year boundaries: representable on e.g. MSVC (100 ns
+    // ticks) and out of range on 64-bit nanosecond clocks. Verify the exact
+    // platform-dependent contract without triggering signed overflow.
+    const std::int64_t minMillis =
+        std::chrono::duration_cast<std::chrono::milliseconds>((SystemClock::duration::min)())
+            .count();
+    const std::int64_t maxMillis =
+        std::chrono::duration_cast<std::chrono::milliseconds>((SystemClock::duration::max)())
+            .count();
+
+    struct ExtremeCase {
+        const char* text;
+        std::int64_t expectedMillis;
+    };
+    const ExtremeCase extremes[] = {
+        {"0000-01-01T00:00:00.000Z", -62167219200000LL},
+        {"9999-12-31T23:59:59.999Z", 253402300799999LL},
+    };
+    for (const ExtremeCase& entry : extremes) {
+        const SystemClock::time_point sentinel(std::chrono::milliseconds(987654));
+        SystemClock::time_point parsed = sentinel;
+        std::string error;
+        const bool inRange =
+            entry.expectedMillis >= minMillis && entry.expectedMillis <= maxMillis;
+        if (inRange) {
+            EXPECT_TRUE(parseIso8601(entry.text, parsed, error)) << entry.text << ": " << error;
+            EXPECT_EQ(entry.expectedMillis, unixMillis(parsed)) << entry.text;
+            EXPECT_EQ(std::string(entry.text), formatIso8601(parsed)) << entry.text;
+        } else {
+            EXPECT_FALSE(parseIso8601(entry.text, parsed, error)) << entry.text;
+            EXPECT_EQ(sentinel, parsed) << entry.text;
+            EXPECT_NE(std::string::npos, error.find("parseIso8601")) << entry.text;
+        }
     }
 }

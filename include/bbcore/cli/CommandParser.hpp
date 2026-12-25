@@ -847,7 +847,6 @@ public:
     // `prog clone --version` reports the top-level version. Without a call to
     // setVersion, `--version` stays an unknown option.
     CommandParser& setVersion(const std::string& version) {
-        m_versionText = version;
         if (m_versionFlag == nullptr) {
             std::unique_ptr<detail::CommandFlag> versionFlag(
                 new detail::CommandFlag("version", '\0', "show version information and exit"));
@@ -855,6 +854,7 @@ public:
             registerOption(std::move(versionFlag));
             m_versionFlag = raw;
         }
+        m_versionText = version;
         for (auto& entry : m_subcommands) {
             entry.parser->setVersion(version);
         }

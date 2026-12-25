@@ -74,8 +74,9 @@ private:
 // so it does not depend on the C library's timezone handling. (MSVC's gmtime_s
 // rejects some pre-1970 values with EINVAL, which is why the CRT is not used
 // here.) Returns an empty string when the year falls outside 0000-9999, the
-// only range parseIso8601 accepts; within that range the two are exact
-// inverses.
+// only range parseIso8601 accepts; within the intersection of 0000-9999 and
+// SystemClock::duration's representable range, the two are exact inverses (to
+// millisecond precision).
 inline std::string formatIso8601(const SystemClock::time_point& timePoint) {
     std::int64_t totalMillis = unixMillis(timePoint);
     std::int64_t seconds = totalMillis / 1000;
@@ -134,8 +135,12 @@ inline std::string formatNowIso8601() { return formatIso8601(SystemClock::now())
 // fractions are rejected instead of being silently reinterpreted. The date is
 // converted with Howard Hinnant's days-from-civil algorithm, which keeps the
 // result independent of the C library's timezone handling (no timegm /
-// _mkgmtime). Returns false and fills `error` on failure, so this header stays
-// free of any dependency on stdx/Result (the same convention as IntegerParser).
+// _mkgmtime). Valid timestamps are bounded by both the four-digit year range
+// 0000-9999 and the representable range of SystemClock::duration (for example,
+// 1677-09-21 to 2262-04-11 on platforms with 64-bit nanosecond system_clock).
+// Returns false, fills `error`, and leaves `out` untouched on failure, so this
+// header stays free of any dependency on stdx/Result (the same convention as
+// IntegerParser).
 inline bool parseIso8601(const std::string& text, SystemClock::time_point& out,
                          std::string& error) {
     const auto fail = [&text, &error](const std::string& reason) {
@@ -225,7 +230,21 @@ inline bool parseIso8601(const std::string& text, SystemClock::time_point& out,
         days * 86400000 + static_cast<std::int64_t>(hour) * 3600000 +
         static_cast<std::int64_t>(minute) * 60000 + static_cast<std::int64_t>(second) * 1000 +
         static_cast<std::int64_t>(millis);
-    out = SystemClock::time_point(std::chrono::milliseconds(totalMillis));
+    // duration_cast truncates toward zero, so converting SystemClock::duration's
+    // extrema to milliseconds yields safe inclusive bounds: any totalMillis in
+    // [minMillis, maxMillis] converts back to SystemClock::duration without
+    // signed integer overflow.
+    const std::int64_t minMillis =
+        std::chrono::duration_cast<std::chrono::milliseconds>((SystemClock::duration::min)())
+            .count();
+    const std::int64_t maxMillis =
+        std::chrono::duration_cast<std::chrono::milliseconds>((SystemClock::duration::max)())
+            .count();
+    if (totalMillis < minMillis || totalMillis > maxMillis) {
+        return fail("timestamp out of SystemClock range");
+    }
+    out = SystemClock::time_point(
+        std::chrono::duration_cast<SystemClock::duration>(std::chrono::milliseconds(totalMillis)));
     return true;
 }
 
