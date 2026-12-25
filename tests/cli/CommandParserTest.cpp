@@ -251,6 +251,29 @@ TEST(CommandParserTest, HelpListsVersionWhenSet) {
     EXPECT_NE(std::string::npos, help.find("show version information and exit"));
 }
 
+TEST(CommandParserTest, SetVersionThrowsWhenCustomVersionOptionExists) {
+    CommandParser parser("demo");
+    parser.addArgument<std::string>("--version").defaultValue("default");
+    parser.addSubcommand("sub").setVersion("sub-1.0");
+
+    EXPECT_THROW(parser.setVersion("1.2.3"), std::invalid_argument);
+
+    // The custom `--version` option remains intact and does not trigger the
+    // built-in version short-circuit.
+    auto parsed = parser.parseArgs(args({"--version", "custom"}));
+    ASSERT_TRUE(parsed.isOk());
+    EXPECT_FALSE(parsed.value().versionRequested());
+    EXPECT_TRUE(parsed.value().versionText().empty());
+    EXPECT_EQ(std::string("custom"), parsed.value().get<std::string>("version"));
+
+    // Parent's m_versionText was not polluted by the failed setVersion call, so
+    // a subcommand with its own version still reports its own version string.
+    auto subVersion = parser.parseArgs(args({"sub", "--version"}));
+    ASSERT_TRUE(subVersion.isOk());
+    EXPECT_TRUE(subVersion.value().versionRequested());
+    EXPECT_EQ(std::string("sub-1.0"), subVersion.value().versionText());
+}
+
 TEST(CommandParserTest, SupportsScalarTypes) {
     CommandParser parser("demo");
     parser.addArgument<unsigned>("--count", "-c").defaultValue(0u);

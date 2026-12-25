@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace bbcore {
@@ -80,7 +81,7 @@ public:
 
 private:
     std::vector<size_type> m_parent;
-    std::vector<size_type> m_rank;
+    std::vector<std::uint8_t> m_rank;
     size_type m_count;
 };
 

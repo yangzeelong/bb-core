@@ -15,9 +15,13 @@ namespace bbcore {
 // the inline capacity is exceeded, StaticVector simply refuses to grow past N:
 // pushBack returns false and emplaceBack returns nullptr when full.
 //
-// T does not need to be default constructible. Elements are constructed in
-// place and destroyed in reverse order; the container is copyable and movable
-// when T is.
+// T does not need to be default constructible, and its destructor must not
+// throw (clear() is noexcept). Elements are constructed in place and destroyed
+// in reverse order; the container is copyable and movable when T is. Copy and
+// move assignment provide the basic exception guarantee: if constructing an
+// element throws, the destination container is cleared (left empty). Mutating
+// methods use lowerCamelCase (pushBack, emplaceBack, popBack) to distinguish
+// their non-STL bool / T* return semantics from std::vector.
 template <typename T, std::size_t N>
 class StaticVector {
     static_assert(!std::is_reference<T>::value, "StaticVector does not hold references");
@@ -50,7 +54,7 @@ public:
     }
 
     StaticVector& operator=(StaticVector&& other) noexcept(
-        std::is_nothrow_move_constructible<T>::value && std::is_nothrow_destructible<T>::value) {
+        std::is_nothrow_move_constructible<T>::value) {
         if (this != &other) {
             clear();
             moveFrom(other);
@@ -73,8 +77,14 @@ public:
     const_iterator cbegin() const noexcept { return data(); }
     const_iterator cend() const noexcept { return data() + m_size; }
 
-    T& operator[](size_type index) noexcept { return data()[index]; }
-    const T& operator[](size_type index) const noexcept { return data()[index]; }
+    T& operator[](size_type index) noexcept {
+        assert(index < m_size);
+        return data()[index];
+    }
+    const T& operator[](size_type index) const noexcept {
+        assert(index < m_size);
+        return data()[index];
+    }
 
     T& at(size_type index) {
         if (index >= m_size) {
@@ -90,10 +100,22 @@ public:
         return data()[index];
     }
 
-    T& front() noexcept { return data()[0]; }
-    const T& front() const noexcept { return data()[0]; }
-    T& back() noexcept { return data()[m_size - 1]; }
-    const T& back() const noexcept { return data()[m_size - 1]; }
+    T& front() noexcept {
+        assert(m_size > 0);
+        return data()[0];
+    }
+    const T& front() const noexcept {
+        assert(m_size > 0);
+        return data()[0];
+    }
+    T& back() noexcept {
+        assert(m_size > 0);
+        return data()[m_size - 1];
+    }
+    const T& back() const noexcept {
+        assert(m_size > 0);
+        return data()[m_size - 1];
+    }
 
     // Returns false (and leaves the container untouched) when already full.
     bool pushBack(const T& value) { return emplaceBack(value) != nullptr; }

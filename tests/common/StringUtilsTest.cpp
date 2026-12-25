@@ -256,7 +256,8 @@ TEST(StringUtilsTest, CaseInsensitiveFunctors) {
     const CaseInsensitiveHash hash;
     EXPECT_EQ(hash("Host"), hash("host"));
     EXPECT_EQ(hash("HOST"), hash("hOsT"));
-    EXPECT_EQ(hash("Host"), std::hash<std::string>()(toLower("Host")));
+    EXPECT_EQ(hash("Host"), hash(toLower("Host")));
+    EXPECT_NE(hash("Host"), hash("Post"));
 
     // Both the functor and equalsIgnoreCase must agree with the explicit
     // expectations (comparing them to each other would be tautological).
@@ -266,6 +267,32 @@ TEST(StringUtilsTest, CaseInsensitiveFunctors) {
         EXPECT_EQ(expected[index], equal(pairs[index][0], pairs[index][1]));
         EXPECT_EQ(expected[index], equalsIgnoreCase(pairs[index][0], pairs[index][1]));
     }
+
+    // Long strings (> 32 bytes, exceeding SSO) must compare and hash consistently.
+    const std::string longMixed =
+        "X-Custom-Application-Header-Name-Longer-Than-Thirty-Two-Bytes-0123456789";
+    const std::string longLower =
+        "x-custom-application-header-name-longer-than-thirty-two-bytes-0123456789";
+    const std::string longUpper =
+        "X-CUSTOM-APPLICATION-HEADER-NAME-LONGER-THAN-THIRTY-TWO-BYTES-0123456789";
+    const std::string longDifferent =
+        "x-custom-application-header-name-longer-than-thirty-two-bytes-0123456780";
+    EXPECT_TRUE(equal(longMixed, longLower));
+    EXPECT_TRUE(equal(longMixed, longUpper));
+    EXPECT_FALSE(equal(longMixed, longDifferent));
+    EXPECT_EQ(hash(longMixed), hash(longLower));
+    EXPECT_EQ(hash(longMixed), hash(longUpper));
+
+    // Non-ASCII bytes (0x80..0xFF) are never case-folded by the ASCII-only functors.
+    const std::string nonAsciiA = std::string("AbC") + static_cast<char>(0xC0) +
+                                  static_cast<char>(0x80) + static_cast<char>(0xFF);
+    const std::string nonAsciiB = std::string("aBc") + static_cast<char>(0xC0) +
+                                  static_cast<char>(0x80) + static_cast<char>(0xFF);
+    const std::string nonAsciiC = std::string("aBc") + static_cast<char>(0xE0) +
+                                  static_cast<char>(0x80) + static_cast<char>(0xFF);
+    EXPECT_TRUE(equal(nonAsciiA, nonAsciiB));
+    EXPECT_EQ(hash(nonAsciiA), hash(nonAsciiB));
+    EXPECT_FALSE(equal(nonAsciiA, nonAsciiC));
 }
 
 TEST(StringUtilsTest, CaseInsensitiveHashMapKeys) {
