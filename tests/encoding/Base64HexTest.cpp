@@ -74,3 +74,51 @@ TEST(Base64HexTest, HexEncodeAndDecode) {
     EXPECT_TRUE(hexDecode("abc").isErr());
     EXPECT_TRUE(hexDecode("zz").isErr());
 }
+
+TEST(Base64HexTest, HexDumpEmptyInput) {
+    EXPECT_EQ(hexDump(nullptr, 0), "");
+    EXPECT_EQ(hexDump("", 0), "");
+}
+
+TEST(Base64HexTest, HexDumpFullLineGolden) {
+    const std::string raw = "Hello, world!\n\x01\x02";
+    ASSERT_EQ(raw.size(), 16u);
+    const std::string expected =
+        "00000000  48 65 6c 6c 6f 2c 20 77 6f 72 6c 64 21 0a 01 02"
+        "  |Hello, world!...|\n";
+    EXPECT_EQ(hexDump(raw.data(), raw.size()), expected);
+}
+
+TEST(Base64HexTest, HexDumpNonPrintableBytesBecomeDots) {
+    std::uint8_t raw[16];
+    for (std::size_t i = 0; i < 16; ++i) {
+        raw[i] = static_cast<std::uint8_t>(i);
+    }
+    const std::string expected =
+        "00000000  00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f"
+        "  |................|\n";
+    EXPECT_EQ(hexDump(raw, sizeof(raw)), expected);
+}
+
+TEST(Base64HexTest, HexDumpShortLineIsSpacePadded) {
+    // 3 bytes occupy 8 of the 47 hex columns; the rest is blank padding.
+    const std::string expected =
+        "00000000  61 62 63" + std::string(39, ' ') + "  |abc|\n";
+    EXPECT_EQ(hexDump("abc", 3), expected);
+}
+
+TEST(Base64HexTest, HexDumpBaseOffsetAndMultipleLines) {
+    const std::string expectedOffset =
+        "00000100  61 62 63" + std::string(39, ' ') + "  |abc|\n";
+    EXPECT_EQ(hexDump("abc", 3, 0x100u), expectedOffset);
+
+    std::uint8_t raw[20];
+    for (std::size_t i = 0; i < 20; ++i) {
+        raw[i] = static_cast<std::uint8_t>(i);
+    }
+    const std::string expected =
+        "00000000  00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f"
+        "  |................|\n"
+        "00000010  10 11 12 13" + std::string(36, ' ') + "  |....|\n";
+    EXPECT_EQ(hexDump(raw, sizeof(raw)), expected);
+}

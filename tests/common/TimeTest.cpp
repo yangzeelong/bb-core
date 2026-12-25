@@ -9,6 +9,25 @@
 
 using namespace bbcore::common;
 
+namespace {
+
+// parseIso8601 uses the module's bool + out + error convention; these helpers
+// keep the assertions readable.
+SystemClock::time_point ParseIso(const std::string& text) {
+    SystemClock::time_point parsed;
+    std::string error;
+    EXPECT_TRUE(parseIso8601(text, parsed, error)) << text << ": " << error;
+    return parsed;
+}
+
+bool ParseIsoFails(const std::string& text) {
+    SystemClock::time_point parsed;
+    std::string error;
+    return !parseIso8601(text, parsed, error);
+}
+
+}  // namespace
+
 TEST(TimeTest, UnixTimestamps) {
     const std::int64_t nowMs = unixMillis();
     const std::int64_t nowSeconds = unixSeconds();
@@ -59,4 +78,62 @@ TEST(TimeTest, FormatDuration) {
     EXPECT_EQ(formatDuration(std::chrono::nanoseconds(2500000)), "2.500 ms");
     EXPECT_EQ(formatDuration(std::chrono::nanoseconds(1500000000LL)), "1.500 s");
     EXPECT_EQ(formatDuration(std::chrono::nanoseconds(-2500000)), "-2.500 ms");
+}
+
+TEST(TimeTest, ParseIso8601RoundTripsFormat) {
+    using std::chrono::milliseconds;
+    const SystemClock::time_point epoch;
+    const SystemClock::time_point negative = epoch + milliseconds(-500);
+    const SystemClock::time_point previousDay = epoch + milliseconds(-86400000LL);
+    const SystemClock::time_point known(milliseconds(1704164645678LL));
+
+    const SystemClock::time_point points[] = {epoch, negative, previousDay, known};
+    for (const SystemClock::time_point& point : points) {
+        const std::string text = formatIso8601(point);
+        const SystemClock::time_point parsed = ParseIso(text);
+        EXPECT_EQ(unixMillis(point), unixMillis(parsed)) << text;
+        EXPECT_EQ(text, formatIso8601(parsed));
+    }
+}
+
+TEST(TimeTest, ParseIso8601KnownValues) {
+    EXPECT_EQ(1704164645678LL, unixMillis(ParseIso("2024-01-02T03:04:05.678Z")));
+    EXPECT_EQ(0, unixMillis(ParseIso("1970-01-01T00:00:00.000Z")));
+    EXPECT_EQ(-500, unixMillis(ParseIso("1969-12-31T23:59:59.500Z")));
+
+    // 1900-01-01T00:00:00.123Z, the NTP epoch plus 123 ms: exercises the
+    // days-from-civil path for a large negative timestamp.
+    EXPECT_EQ(-2208988799877LL, unixMillis(ParseIso("1900-01-01T00:00:00.123Z")));
+
+    const SystemClock::time_point leapDay = ParseIso("2024-02-29T12:00:00.000Z");
+    EXPECT_EQ(std::string("2024-02-29T12:00:00.000Z"), formatIso8601(leapDay));
+}
+
+TEST(TimeTest, ParseIso8601RejectsInvalidInput) {
+    const char* const invalid[] = {
+        "",                              // empty
+        "2024-01-02T03:04:05.678",       // missing Z
+        "2024-01-02T03:04:05.678+08:00", // timezone offset
+        "2024-01-02T03:04:05.678z",      // lowercase z
+        "2024-01-02 03:04:05.678Z",      // missing T
+        "2024-01-02T03:04:60.678Z",      // leap second
+        "2024-02-30T00:00:00.000Z",      // day out of range
+        "2023-02-29T00:00:00.000Z",      // not a leap year
+        "2024-13-01T00:00:00.000Z",      // month out of range
+        "2024-01-02T24:00:00.000Z",      // hour out of range
+        "2024-01-02T03:60:00.000Z",      // minute out of range
+        "2024-01-02T03:04:05.67Z",       // variable-length fraction
+        "2024-01-02T03:04:05.6789Z",     // variable-length fraction
+        "2024-01-02T03:04:05.678ZZ",     // trailing garbage
+        "2024-01-02T03:04:05.678Z ",     // trailing space
+        "2024-1-02T03:04:05.678Z",       // unpadded month
+        "abcd-01-02T03:04:05.678Z",      // non-digit year
+    };
+    for (const char* text : invalid) {
+        EXPECT_TRUE(ParseIsoFails(text)) << text;
+        SystemClock::time_point parsed;
+        std::string error;
+        EXPECT_FALSE(parseIso8601(text, parsed, error)) << text;
+        EXPECT_NE(std::string::npos, error.find("parseIso8601")) << text;
+    }
 }

@@ -86,6 +86,43 @@ TEST(HashTest, XxHashLongInputsAreStable) {
     EXPECT_NE(h64, xxHash64(changed));
 }
 
+TEST(HashTest, Crc16CcittFalseCheckValueAndIncremental) {
+    // CRC-16/CCITT-FALSE check value for "123456789" is 0x29B1.
+    EXPECT_EQ(crc16CcittFalse("123456789"), 0x29B1);
+    EXPECT_EQ(crc16CcittFalse(""), 0xFFFF);
+
+    const std::uint16_t partial = crc16CcittFalseUpdate(0xFFFFu, "1234", 4);
+    EXPECT_EQ(crc16CcittFalseUpdate(partial, "56789", 5), 0x29B1);
+
+    const std::uint8_t raw[] = {0x00u, 0xFFu, 0x80u, 0x01u};
+    EXPECT_EQ(crc16CcittFalse(raw, sizeof(raw)),
+              crc16CcittFalseUpdate(0xFFFFu, raw, sizeof(raw)));
+}
+
+TEST(HashTest, Crc16ModbusCheckValueAndIncremental) {
+    // CRC-16/MODBUS check value for "123456789" is 0x4B37.
+    EXPECT_EQ(crc16Modbus("123456789"), 0x4B37);
+    EXPECT_EQ(crc16Modbus(""), 0xFFFF);
+
+    const std::uint16_t partial = crc16ModbusUpdate(0xFFFFu, "1234", 4);
+    EXPECT_EQ(crc16ModbusUpdate(partial, "56789", 5), 0x4B37);
+
+    const std::uint8_t raw[] = {0x00u, 0xFFu, 0x80u, 0x01u};
+    EXPECT_EQ(crc16Modbus(raw, sizeof(raw)), crc16ModbusUpdate(0xFFFFu, raw, sizeof(raw)));
+}
+
+TEST(HashTest, Adler32CheckValueAndIncremental) {
+    // Adler-32 check value for "Wikipedia" is 0x11E60398.
+    EXPECT_EQ(adler32("Wikipedia"), 0x11E60398u);
+    EXPECT_EQ(adler32(""), 1u);
+
+    const std::uint32_t partial = adler32Update(1u, "Wiki", 4);
+    EXPECT_EQ(adler32Update(partial, "pedia", 5), 0x11E60398u);
+
+    const std::uint8_t raw[] = {0x00u, 0xFFu, 0x80u, 0x01u};
+    EXPECT_EQ(adler32(raw, sizeof(raw)), adler32Update(1u, raw, sizeof(raw)));
+}
+
 TEST(HashTest, HashCombineForUnorderedMapKey) {
     std::unordered_map<PairKey, int, PairKeyHash> table;
     table[{1, "alpha"}] = 10;

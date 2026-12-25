@@ -92,15 +92,19 @@ flat (`bbcore::`) and every header is included individually.
 
 *   **String utilities** — `StringUtils.hpp` provides `toLower` / `toUpper`,
     `trim` / `trimStart` / `trimEnd`, `startsWith` / `endsWith` / `contains`,
-    `replaceAll`, `split`, `join`, `parseBool`, `parseFloat`, `floatToText`
-    and `IntegerParser<T>`. `parseFloat` and `IntegerParser` reject surrounding
-    whitespace, so call `trim()` first when it is acceptable.
+    `replaceAll`, `split`, `join`, `parseBool`, `parseFloat`, `floatToText`,
+    `IntegerParser<T>` and `CaseInsensitiveHash` / `CaseInsensitiveEqual` for
+    ASCII case-insensitive `HashMap` / `HashSet` keys. `parseFloat` and
+    `IntegerParser` reject surrounding whitespace, so call `trim()` first when
+    it is acceptable.
 *   **Environment & macros** — `Env.hpp` (`getEnv`), `MacroExpand.hpp`
     (`BB_PASTE` up to 32 arguments).
 *   **Random & time** — `Random` (seeded `std::mt19937_64` wrapper with
     uniform integers, doubles, booleans, byte filling and shuffling);
     `Time.hpp` (`steadyNow` / `systemNow`, `unixMillis` / `unixSeconds`,
-    `monotonicNanos` / `monotonicMillis`, `Stopwatch`, ISO-8601 formatting).
+    `monotonicNanos` / `monotonicMillis`, `Stopwatch`, ISO-8601 formatting and
+    `parseIso8601`, the exact inverse of `formatIso8601`: UTC only, mandatory
+    `Z`, fixed three-digit milliseconds, no leap seconds).
 *   **String builder** — `StringBuilder` chains appends of strings, chars and
     arithmetic values without pulling in `std::format`.
 *   **Byte sizes & versions** — `formatByteSize(bytes, binary)` renders
@@ -113,6 +117,11 @@ flat (`bbcore::`) and every header is included individually.
     `BytesMut` grows mutably and `freeze()` hands the buffer over without copying.
 *   **Small vectors** — `SmallVec<T, N>` stores up to `N` elements inline and
     promotes to a heap vector on the first overflow, like Rust's `smallvec`.
+*   **Fixed-capacity vector** — `StaticVector<T, N>` never allocates: `pushBack`
+    returns false and `emplaceBack` returns nullptr once full, so the storage
+    guarantee is stronger than `SmallVec`'s inline-then-heap behaviour.
+*   **Disjoint sets** — `UnionFind` provides path-compressed `find`, union by
+    rank, `connected` and a live component `count`.
 *   **Insertion-ordered map** — `IndexMap<K, V>` is a hash map that iterates in
     insertion order, with O(1) `swapErase` and order-preserving `erase`.
 *   **Stable slots** — `SlotMap<T>` hands out generation-tagged `SlotKey`s, so a
@@ -207,6 +216,10 @@ flat (`bbcore::`) and every header is included individually.
     follows it, including unknown options, unknown subcommands and surplus
     positionals. Floating-point values must be finite and inside the target
     type's range (NaN/Inf/overflow are rejected).
+*   **`--version`** — `setVersion("1.2.3")` registers `--version`, which
+    short-circuits like `--help` and is reported through
+    `versionRequested()` / `versionText()`; `--help` wins when both appear, and
+    a subcommand `--version` bubbles up to the top-level parser.
 
 ### `encoding/` — binary codecs and non-cryptographic hashing
 
@@ -215,11 +228,16 @@ flat (`bbcore::`) and every header is included individually.
     unsigned varint and ZigZag signed varint codecs, and raw byte/string reads
     backed by `Bytes` / `BytesMut` with bounds-checked `Result` returns.
 *   **Base64 & Hex** — `base64Encode` / `base64Decode` (standard and URL-safe)
-    and `hexEncode` / `hexEncodeUpper` / `hexDecode` with strict validation.
+    and `hexEncode` / `hexEncodeUpper` / `hexDecode` with strict validation;
+    `hexDump` renders `xxd -g1`-style offset/hex/ASCII lines.
+*   **Base32** — `base32Encode` / `base32Decode` (RFC 4648 alphabet, padded
+    output, case-insensitive and unpadded input, strict trailing-bit checks).
 *   **Hashing & checksums** — `fnv1a32`, `fnv1a64`, incremental IEEE 802.3
     `crc32` / `crc32Update`, incremental Castagnoli `crc32c` / `crc32cUpdate`,
-    seedable `xxHash32` / `xxHash64` (`xxHash32WithSeed` / `xxHash64WithSeed`),
-    and `hashCombine` for composite unordered keys.
+    `crc16CcittFalse` / `crc16Modbus` (with `*Update`), `adler32` /
+    `adler32Update`, seedable `xxHash32` / `xxHash64`
+    (`xxHash32WithSeed` / `xxHash64WithSeed`), and `hashCombine` for composite
+    unordered keys.
 *   **Bit packing** — `BitWriter` / `BitReader` pack values MSB-first
     (`writeBits(value, count)` / `readBits(count)` up to 64 bits), with
     `writeBit` / `readBit`, `alignToByte` and bounds-checked reads.
@@ -395,10 +413,10 @@ needs neither. The INI and TOML implementations need no extra library.
 | --- | --- |
 | `include/bbcore/stdx/` | Rust-inspired std extensions: `Any.hpp`, `Optional.hpp`, `Result.hpp`, `Unit.hpp`, `Cow.hpp`, `Cell.hpp`, `OnceCell.hpp`, `BitFlags.hpp`, `NonZero.hpp`, `ScopedGuard.hpp`, `SharedStr.hpp`, `StringView.hpp`, `ViewPtr.hpp`, `Span.hpp`, `FunctionRef.hpp`, `Variant.hpp`, `Either.hpp`, `Bits.hpp`, `Weak.hpp`, `TypeTraits.hpp`, `Utility.hpp`, `Numeric.hpp` |
 | `include/bbcore/common/` | Shared helpers: `StringUtils.hpp` (case/trim/split/join/parse helpers, `formatByteSize`, `IntegerParser<T>`), `Env.hpp` (`getEnv`), `MacroExpand.hpp` (`BB_PASTE` up to 32 args), `Random.hpp`, `StringBuilder.hpp`, `Time.hpp`, `Version.hpp` |
-| `include/bbcore/collections/` | General-purpose containers: `Bytes.hpp`, `SmallVec.hpp`, `IndexMap.hpp`, `SlotMap.hpp`, `BitSet.hpp`, `HashMap.hpp`, `HashSet.hpp`, `LruCache.hpp`, `Arena.hpp` |
+| `include/bbcore/collections/` | General-purpose containers: `Bytes.hpp`, `SmallVec.hpp`, `StaticVector.hpp`, `IndexMap.hpp`, `SlotMap.hpp`, `BitSet.hpp`, `HashMap.hpp`, `HashSet.hpp`, `LruCache.hpp`, `Arena.hpp`, `UnionFind.hpp` |
 | `include/bbcore/concurrency/` | Queues, threads and shared ownership: `ConcurrentQueue.hpp`, `SpscQueue.hpp`, `MpscQueue.hpp`, `AtomicSharedPtr.hpp`, `Thread.hpp`, `ThreadPool.hpp`, `Channel.hpp`, `CondVar.hpp`, `Mutex.hpp`, `RwLock.hpp`, `StopToken.hpp`, `Sync.hpp` |
 | `include/bbcore/cli/` | Command-line parsing: `CommandParser.hpp` (`CommandParser`, `CommandOption<T>`, `CommandFlag`, `CommandValue<T>`, `CommandArgs`, groups, subcommands, env/config fallback, shell completion) |
-| `include/bbcore/encoding/` | Binary codecs and hashing: `BinaryCodec.hpp` (`ByteReader`, `ByteWriter`), `Base64.hpp`, `Hex.hpp`, `Hash.hpp` (`fnv1a32`/`fnv1a64`, `crc32`, `crc32c`, `xxHash32`/`xxHash64`, `hashCombine`), `BitStream.hpp`, `Url.hpp`, `Utf8.hpp`, `Uuid.hpp` |
+| `include/bbcore/encoding/` | Binary codecs and hashing: `BinaryCodec.hpp` (`ByteReader`, `ByteWriter`), `Base64.hpp`, `Base32.hpp`, `Hex.hpp`, `Hash.hpp` (`fnv1a32`/`fnv1a64`, `crc32`, `crc32c`, `crc16CcittFalse`/`crc16Modbus`, `adler32`, `xxHash32`/`xxHash64`, `hashCombine`), `BitStream.hpp`, `Url.hpp`, `Utf8.hpp`, `Uuid.hpp` |
 | `include/bbcore/fs/` | Cross-platform paths and file operations: `Path.hpp` (`Path`, glob matching), `FileSystem.hpp` (filesystem helpers, `FileMetadata`), `File.hpp`, `TempDir.hpp` |
 | `include/bbcore/config/` | Configuration parsing: `ConfigParserFactory.hpp` (public entry), `IConfig.hpp` (config interface), `ConfigRegistry.hpp` (registry + macro), `ConfigSerde.hpp` (struct registration), `ConfigTypes.hpp`, `ConfigValue.hpp`, `ConfigFile.hpp` (hot reload), `ConfigCli.hpp` (CLI fallback binding), `detail/ConfigParser.hpp` (internal facade), `detail/KeyPath.hpp`, `detail/JsonConfig.hpp`, `detail/YamlConfig.hpp`, `detail/IniConfig.hpp`, `detail/TomlConfig.hpp`, `detail/FileIo.hpp` (UTF-8 path file helpers) |
 | `include/bbcore/CompilerFeatures.hpp` | `BB_NODISCARD` feature shim shared by the headers |
@@ -422,15 +440,17 @@ Current suites: `AnyTest`, `OptionalThrowingTest`, `ResultTest`, `UnitTest`,
 `TypeTraitsTest`, `UtilityTest`, `NumericTest`,
 `WeakTest`, `RandomTest`, `StringBuilderTest`, `StringUtilsTest`, `TimeTest`,
 `VersionTest`,
-`BytesTest`, `BytesMutTest`, `SmallVecTest`, `IndexMapTest`, `SlotMapTest`,
-`BitSetTest`, `HashMapTest`, `HashSetTest`, `LruCacheTest`, `ArenaTest`,
+`BytesTest`, `BytesMutTest`, `SmallVecTest`, `StaticVectorTest`, `IndexMapTest`,
+`SlotMapTest`, `BitSetTest`, `HashMapTest`, `HashSetTest`, `LruCacheTest`,
+`ArenaTest`, `UnionFindTest`,
 `ConcurrentQueueTest`, `SpscQueueTest`, `MpscQueueTest`, `AtomicSharedPtrTest`,
 `ThreadTest`, `ScopedThreadTest`, `ThreadPoolTest`, `ChannelTest`,
 `CondVarTest`, `MutexTest`, `RwLockTest`, `StopTokenTest`, `SyncTest`,
 `CommandParserTest`, `CommandValueTest`, `CommandArgsTest`, `SubcommandTest`,
 `CommandGroupsTest`, `CommandFallbackTest`, `CommandCompletionTest`,
-`BinaryCodecTest`, `Base64HexTest`, `HashTest`, `BitStreamTest`, `UrlTest`,
-`Utf8Test`, `UuidTest`, `PathTest`, `FileSystemTest`, `FileTest`, `TempDirTest`,
+`BinaryCodecTest`, `Base64HexTest`, `Base32Test`, `HashTest`, `BitStreamTest`,
+`UrlTest`, `Utf8Test`, `UuidTest`, `PathTest`, `FileSystemTest`, `FileTest`,
+`TempDirTest`,
 `ConfigParserTest`, `ConfigValueTest`, `ConfigSerdeTest`, `IniConfigTest`,
 `TomlConfigTest`, `TomlConfigWriteTest`, `ConfigFileTest`, `ConfigCliTest`.
 Test sources

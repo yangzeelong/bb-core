@@ -198,6 +198,59 @@ TEST(CommandParserTest, RequestsHelp) {
     EXPECT_TRUE(parsed.value().helpRequested());
 }
 
+TEST(CommandParserTest, RequestsVersion) {
+    CommandParser parser("demo", "demo program");
+    parser.setVersion("1.2.3");
+    parser.addArgument<int>("--port", "-p").defaultValue(8080);
+
+    auto parsed = parser.parseArgs(args({"--version"}));
+
+    ASSERT_TRUE(parsed.isOk());
+    EXPECT_TRUE(parsed.value().versionRequested());
+    EXPECT_FALSE(parsed.value().helpRequested());
+    EXPECT_EQ(std::string("1.2.3"), parsed.value().versionText());
+
+    // `--version` short-circuits like `--help`: later tokens are ignored.
+    auto shortCircuit = parser.parseArgs(args({"--version", "--bogus"}));
+    ASSERT_TRUE(shortCircuit.isOk());
+    EXPECT_TRUE(shortCircuit.value().versionRequested());
+    EXPECT_EQ(std::string("1.2.3"), shortCircuit.value().versionText());
+}
+
+TEST(CommandParserTest, HelpWinsOverVersion) {
+    CommandParser parser("demo");
+    parser.setVersion("1.2.3");
+
+    auto helpFirst = parser.parseArgs(args({"--help", "--version"}));
+    ASSERT_TRUE(helpFirst.isOk());
+    EXPECT_TRUE(helpFirst.value().helpRequested());
+    EXPECT_FALSE(helpFirst.value().versionRequested());
+
+    auto versionFirst = parser.parseArgs(args({"--version", "--help"}));
+    ASSERT_TRUE(versionFirst.isOk());
+    EXPECT_TRUE(versionFirst.value().helpRequested());
+    EXPECT_FALSE(versionFirst.value().versionRequested());
+}
+
+TEST(CommandParserTest, VersionIsUnknownWithoutSetVersion) {
+    CommandParser parser("demo");
+
+    auto parsed = parser.parseArgs(args({"--version"}));
+
+    ASSERT_TRUE(parsed.isErr());
+    EXPECT_NE(std::string::npos, parsed.error().find("--version"));
+    EXPECT_EQ(std::string::npos, parser.help().find("--version"));
+}
+
+TEST(CommandParserTest, HelpListsVersionWhenSet) {
+    CommandParser parser("demo");
+    parser.setVersion("1.2.3");
+
+    const std::string help = parser.help();
+    EXPECT_NE(std::string::npos, help.find("--version"));
+    EXPECT_NE(std::string::npos, help.find("show version information and exit"));
+}
+
 TEST(CommandParserTest, SupportsScalarTypes) {
     CommandParser parser("demo");
     parser.addArgument<unsigned>("--count", "-c").defaultValue(0u);
